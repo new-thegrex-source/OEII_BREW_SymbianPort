@@ -1,0 +1,16 @@
+&EN
+#{"Orcs & Elves II"},(0xE0E2E002),1,1,1
+%{"Orcs & Elves II"}
+:"Orcs & Elves II"
+
+[0x101F7961], 0, 0, 0, {"Series60ProductID"}
+
+"oe2.exe"-"!:\sys\bin\oe2.exe"
+"oe2_reg.rsc"-"!:\private\10003a3f\import\apps\oe2_reg.rsc"
+"oe2.rsc"-"!:\resource\apps\oe2.rsc"
+"oe2.mif"-"!:\resource\apps\oe2.mif"
+"oe2.mbm"-"!:\resource\apps\oe2.mbm"
+"..\Release\oe2\orcsandelves2.bar"-"!:\data\oe2\orcsandelves2.bar"
+"..\Release\oe2\orcsandelves2.mod"-"!:\data\oe2\orcsandelves2.mod"
+"..\Release\oe2\sound.zip"-"!:\data\oe2\sound.zip"
+"..\Release\oe2\russian.zip"-"!:\data\oe2\russian.zip"

@@ -450,14 +450,17 @@ void Canvas_drawDialogFrame(Canvas *canvas, int x, int y, int w, int h, int styl
 	}
 
 	if (canvas->state != 5 && w > 160 && h > 160) {
+		/* orig 0x10710: x=158/159/165 on the 176-pixel parchment.
+		 * Keep the cuts and the crease next to the right-hand border. */
+		int edge = x + w;
 		Canvas_drawRegion(canvas, stains, 0, 0, 59, 45, 0, x + 26, y + 38, 0, 0, 0);
 		Canvas_drawRegion(canvas, stains, 60, 0, 43, 38, 0, x + w - 68, y + 100, 0, 0, 0);
-		Canvas_drawRegion(canvas, stains, 0, 46, 43, 6, 0, x + 108, y + 56, 0, 0, 0);
+		Canvas_drawRegion(canvas, stains, 0, 46, 43, 6, 0, edge - 68, y + 56, 0, 0, 0);
 		Canvas_drawRegion(canvas, stains, 60, 39, 33, 28, 0, x + 40, y + 104, 0, 0, 0);
-		Canvas_drawRegion(canvas, tears, 0, 0, 13, 29, 0, x + 158, y + 43, 0, 0, 0);
-		Canvas_drawRegion(canvas, tears, 14, 0, 12, 13, 0, x + 159, y + 85, 0, 0, 0);
+		Canvas_drawRegion(canvas, tears, 0, 0, 13, 29, 0, edge - 18, y + 43, 0, 0, 0);
+		Canvas_drawRegion(canvas, tears, 14, 0, 12, 13, 0, edge - 17, y + 85, 0, 0, 0);
 		Canvas_drawRegion(canvas, tears, 14, 14, 12, 12, 0, x + 7, y + 50, 0, 0, 0);
-		Canvas_drawRegion(canvas, tears, 27, 0, 6, 18, 0, x + 165, y + 113, 0, 0, 0);
+		Canvas_drawRegion(canvas, tears, 27, 0, 6, 18, 0, edge - 11, y + 113, 0, 0, 0);
 		Canvas_drawRegion(canvas, tears, 34, 0, 10, 19, 0, x + 7, y + h - 80, 0, 0, 0);
 		Canvas_drawRegion(canvas, tears, 45, 0, 12, 28, 0, x + 7, y + h - 65, 0, 0, 0);
 	}

@@ -8,6 +8,7 @@
 
 #include "bar.h"
 #include "moddata.h"
+#include "oe_lang.h"
 
 static IBitmap *screen;
 static Bar bar;
@@ -145,6 +146,17 @@ int IBITMAP_CreateCompatibleBitmap(IBitmap *b, IBitmap **out, int w, int h)
 
 /* ---------------------------------------------------------------- screen */
 
+BrewUiGrid brewUi;
+
+void Brew_setUiSize(int w, int h)
+{
+	brewUi.width = w;
+	brewUi.height = h;
+	brewUi.stepX = ((screen->width << 16) + w / 2) / w;
+	brewUi.stepY = ((screen->height << 16) + h / 2) / h;
+	brewUi.scaled = screen->width != w || screen->height != h;
+}
+
 void Brew_initScreen(int w, int h)
 {
 	if (screen) {
@@ -153,6 +165,7 @@ void Brew_initScreen(int w, int h)
 		free(screen);
 	}
 	screen = IBITMAP_Create(w, h);
+	if (screen) Brew_setUiSize(w, h);
 }
 
 IBitmap *Brew_screen(void) { return screen; }
@@ -237,26 +250,35 @@ void IGRAPHICS_Translate(IGraphics *g, int16_t x, int16_t y)
 	g->ty = (int16_t)(g->ty + y);
 }
 
-static void g_pixel(IGraphics *g, int x, int y, NativeColor c)
-{
-	if (x < g->clip.x || y < g->clip.y || x >= g->clip.x + g->clip.dx || y >= g->clip.y + g->clip.dy)
-		return;
-	if (x < 0 || y < 0 || x >= g->dst->width || y >= g->dst->height)
-		return;
-	g->dst->px[y * g->dst->pitch + x] = (uint16_t)c;
-}
-
 static void g_hspan(IGraphics *g, int x0, int x1, int y, NativeColor c)
 {
+	int scaled = g->dst == screen && brewUi.scaled;
+	int width = scaled ? brewUi.width : g->dst->width;
+	int height = scaled ? brewUi.height : g->dst->height;
 	int cx0 = g->clip.x, cx1 = g->clip.x + g->clip.dx - 1;
-	if (y < g->clip.y || y >= g->clip.y + g->clip.dy || y < 0 || y >= g->dst->height)
+	if (y < g->clip.y || y >= g->clip.y + g->clip.dy || y < 0 || y >= height)
 		return;
 	if (cx0 < 0) cx0 = 0;
-	if (cx1 > g->dst->width - 1) cx1 = g->dst->width - 1;
+	if (cx1 >= width) cx1 = width - 1;
 	if (x0 < cx0) x0 = cx0;
 	if (x1 > cx1) x1 = cx1;
-	for (int x = x0; x <= x1; x++)
-		g->dst->px[y * g->dst->pitch + x] = (uint16_t)c;
+	if (x0 > x1) return;
+	int end = y + 1;
+	if (scaled) {
+		x0 = Brew_uiX(x0);
+		x1 = Brew_uiX(x1 + 1) - 1;
+		end = Brew_uiY(end);
+		y = Brew_uiY(y);
+	}
+	for (; y < end; y++) {
+		uint16_t *row = g->dst->px + y * g->dst->pitch;
+		for (int x = x0; x <= x1; x++) row[x] = (uint16_t)c;
+	}
+}
+
+static void g_pixel(IGraphics *g, int x, int y, NativeColor c)
+{
+	g_hspan(g, x, x, y, c);
 }
 
 int IGRAPHICS_DrawLine(IGraphics *g, const AEELine *ln)
@@ -492,10 +514,12 @@ void GETRAND(uint8_t *buf, int n)
 	 * OE2_SEED=N (developer use) seeds it with a fixed value so headless runs are reproducible. */
 	static uint64_t s = 0;
 	if (!s) {
+#ifndef __SYMBIAN32__
 		const char *seed = getenv("OE2_SEED");
 		if (seed)
 			s = 0x9E3779B97F4A7C15ull ^ strtoull(seed, NULL, 0);
 		else
+#endif
 			s = 0x9E3779B97F4A7C15ull ^ ((uint64_t)Plat_uptimeMs() << 17) ^ (uint64_t)(uintptr_t)&s;
 		if (!s)
 			s = 0x9E3779B97F4A7C15ull;
@@ -519,10 +543,10 @@ void ISOUND_StopVibrate(void) { Plat_vibrate(0); }
 
 int Brew_init(const char *dataDir, int screenW, int screenH)
 {
-	char path[2048];
+	const char *path;
 	int r;
 	Plat_setDataDir(dataDir);
-	snprintf(path, sizeof(path), "%s/orcsandelves2.bar", dataDir);
+	path = Plat_dataPath("orcsandelves2.bar");
 	if (Bar_open(&bar, path) != 0) {
 		fprintf(stderr, "Cannot open %s\n", path);
 		return -1;
@@ -535,18 +559,20 @@ int Brew_init(const char *dataDir, int screenW, int screenH)
 			"(expected %u bytes, CRC32 %08x)\n", path, BAR_EXPECTED_SIZE, BAR_EXPECTED_CRC32);
 		return -1;
 	}
-	snprintf(path, sizeof(path), "%s/orcsandelves2.mod", dataDir);
+	path = Plat_dataPath("orcsandelves2.mod");
 	r = ModData_open(&g_mod, path);
 	if (r != 0) {
 		fprintf(stderr, r == -2 ? "%s is not the supported Orcs & Elves II BREW build\n" : "Cannot open %s\n", path);
 		return -1;
 	}
+	oe_ru_open();
 	Brew_initScreen(screenW, screenH);
 	return screen ? 0 : -1;
 }
 
 void Brew_shutdown(void)
 {
+	oe_ru_close();
 	for (int i = 0; i < cacheCount; i++)
 		free(cache[i].data);
 	free(cache);

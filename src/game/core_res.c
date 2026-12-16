@@ -15,6 +15,7 @@
 #include <stdio.h>
 
 #include "core_local.h"
+#include "oe_lang.h"
 
 /* error message formats kept in the executable (read from the user's .mod) */
 #define MOD_FMT_OUT_OF_MEMORY 0x45e80u /* "... %d" */
@@ -319,7 +320,9 @@ int Resource_openRaw(InputStream *stream, int resId)
 	size_t size = 0;
 	if (stream->ownsResData != 0 || stream->data != NULL)
 		InputStream_close(stream);
-	p = Brew_loadResource((int16_t)resId, &size);
+	p = oe_ru_resource((int16_t)resId, &size);
+	if (!p)
+		p = Brew_loadResource((int16_t)resId, &size);
 	stream->ownsResData = p != NULL;
 	if (p) {
 		stream->data = (uint8_t *)p;

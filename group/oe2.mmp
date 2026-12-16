@@ -11,18 +11,18 @@ SYSTEMINCLUDE ..\inc
 SYSTEMINCLUDE ..\src
 SYSTEMINCLUDE \epoc32\include
 SYSTEMINCLUDE \epoc32\include\libc
-SYSTEMINCLUDE \epoc32\include\stdapis
 
 USERINCLUDE ..\inc
 USERINCLUDE ..\src
+USERINCLUDE ..\src\game
 
 // All sources live in this tree: group is next to src.
 SOURCEPATH ..\src
-SOURCE oe_app.cpp platform_s60.cpp pmd_stub.c
-SOURCE bar.c moddata.c
+SOURCE oe_app.cpp platform_s60.cpp audio_s60.cpp oe_zip.c oe_lang.c
+SOURCE bar.c moddata.c s60_format.c
 
 SOURCEPATH ..\src\game
-SOURCE app.c brew_shim.c canvas.c canvas_input.c canvas_move.c
+SOURCE app.c settings.c custom_maps.c brew_shim.c canvas.c canvas_input.c canvas_move.c
 SOURCE combat.c combat_attack.c combat_weapon.c
 SOURCE core_gfx.c core_res.c core_sound.c core_string.c core_text.c
 SOURCE entity.c entity_ai.c
@@ -39,12 +39,13 @@ SOURCE ui_dialog.c ui_screens.c ui_text.c
 LIBRARY euser.lib estor.lib efsrv.lib hal.lib
 LIBRARY apparc.lib cone.lib eikcore.lib avkon.lib eikcoctl.lib bafl.lib
 LIBRARY gdi.lib bitgdi.lib fbscli.lib ws32.lib
-LIBRARY libc.lib libm.lib libz.lib
+LIBRARY mediaclientaudiostream.lib
+LIBRARY estlib.lib ezlib.lib
 
 MACRO OE_GAME=2
 
 // GCCE 3.4.3 defaults to C89. The engine uses declarations in for loops.
-OPTION GCCE -std=gnu99
+OPTION GCCE -std=gnu99 -fwrapv -funsigned-char
 
 SOURCEPATH ..\data
 START RESOURCE oe2_reg.rss

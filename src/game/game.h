@@ -7,6 +7,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SYMBIAN32__
+#include "s60_format.h"
+#endif
 
 #include "brew_shim.h"
 #include "moddata.h"
@@ -17,6 +20,9 @@
 /* The original reached every subsystem through GETAPPINSTANCE(); the port keeps
  * one global applet instead. */
 extern Applet *g_app;
+
+/* Full-screen artwork that must fit around scaled UI text. */
+void Render_drawPage(Image *img, int sy, int rows, int x, int y, int w, int h, int multiply);
 
 /* Engine lifecycle used by main.c (implemented in app.c). */
 Applet *App_create(int screenW, int screenH);

@@ -14,6 +14,8 @@
  */
 
 #include "game.h"
+#include "custom_maps.h"
+#include "settings.h"
 
 #define MOD_STORE_TABLE 0x464a0u /* 37 x {u32 itemType, u32 itemIndex, u32 price, u32 quantity} */
 #define MOD_STR_CHECK   0x46744u /* "\x87": check mark (equipped) */
@@ -623,6 +625,7 @@ static void buildChangeMap(Menu *menu, MenuSystem *ms)
 	addId(menu, 199, 0);
 	if (g_app->canvas->mapId != 0)
 		addId(menu, 0xcd, 0);
+	CustomMaps_append(menu, ms);
 }
 
 /* 0xca cheats */
@@ -777,6 +780,7 @@ static void buildOptions(Menu *menu, MenuSystem *ms, int menuId)
 	}
 	menu->volume = app->sndSys->volume;
 	Menus_setVolumeItem(menu, ms->numItems++);
+	Settings_addOptions(menu, menuId);
 }
 
 /* 100 in-game menu; inventory, quest log and map are disabled in familiar form

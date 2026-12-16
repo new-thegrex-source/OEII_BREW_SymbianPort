@@ -141,20 +141,42 @@ static uint8_t *load_entry(const Bar *bar, const BarEntry *e, size_t *outSize)
 			*outSize = e->size;
 		return out;
 	}
-	isize = rd32(src + e->size - 4); /* gzip ISIZE */
-	out = malloc(isize ? isize : 1);
-	if (!out)
-		return NULL;
+	/* The ROM EZlib on Series 60 only supports raw DEFLATE and zlib.
+	 * Parse the gzip framing here and verify both ISIZE and the payload CRC. */
+	size_t payload = 10, trailer = e->size - 8;
+	if (src[2] != 8 || (src[3] & 0xe0)) return NULL;
+	if (src[3] & 4) {
+		if (payload + 2 > trailer) return NULL;
+		payload += 2 + rd16(src + payload);
+	}
+	for (int flag = 8; flag <= 16; flag *= 2) {
+		if (src[3] & flag) {
+			while (payload < trailer && src[payload]) ++payload;
+			++payload;
+		}
+	}
+	if (src[3] & 2) {
+		if (payload + 2 > trailer || rd16(src + payload) != (crc32(0, src, (uInt)payload) & 0xffff)) return NULL;
+		payload += 2;
+	}
+	if (payload >= trailer) return NULL;
+	isize = rd32(src + trailer + 4);
+	if (isize > 16u * 1024 * 1024) return NULL;
+	out = malloc((size_t)isize + 1);
+	if (!out) return NULL;
 	memset(&zs, 0, sizeof(zs));
-	if (inflateInit2(&zs, 16 + MAX_WBITS) != Z_OK) {
+	if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
 		free(out);
 		return NULL;
 	}
-	zs.next_in = (Bytef *)src;
-	zs.avail_in = e->size;
+	zs.next_in = (Bytef *)src + payload;
+	/* Old raw inflaters may read one byte ahead. The first byte of
+	 * the gzip trailer supplies the required padding. */
+	zs.avail_in = (uInt)(trailer - payload + 1);
 	zs.next_out = out;
-	zs.avail_out = isize;
-	if (inflate(&zs, Z_FINISH) != Z_STREAM_END || zs.total_out != isize) {
+	zs.avail_out = isize + 1;
+	if (inflate(&zs, Z_FINISH) != Z_STREAM_END || zs.total_out != isize ||
+		crc32(0, out, isize) != rd32(src + trailer)) {
 		inflateEnd(&zs);
 		free(out);
 		return NULL;

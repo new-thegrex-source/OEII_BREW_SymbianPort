@@ -1,0 +1,120 @@
+# ---- Game data: never commit anything from the original game ----
+# gamedata/ is where users put their own files; only its README is tracked.
+gamedata/*
+!gamedata/README.txt
+# The original BREW files and anything extracted from them, wherever they end up
+*.bar
+*.mod
+*.mif
+*.zip
+*.pmd
+*.bsp
+*.bmp
+*.qcp
+*.wav
+*.ppm
+*.mid
+*.sig
+*.cmf
+# the BREW package's settings file and an unpacked package folder (orcsandelves2/ with its .mod/.bar/.sig/.cfg)
+orcsandelves2.cfg
+orcsandelves2/
+# other releases of the game (J2ME)
+*.jar
+*.jad
+# media converted from the game, and screenshots (they show the game's art); force-add a file if ever needed
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.tga
+*.ogg
+*.mp3
+*.flac
+*.sf2
+*.sf3
+# Saves and settings written by the game (normally in gamedata/)
+Config
+SD_[0-9]
+
+# ---- Local reverse-engineering workspace (decompiler output, SDK headers, extracted assets) ----
+re/ghidra_proj
+re/ghidra_in
+re/out
+re/refs
+re/assets
+# Scratch decompiler dumps saved next to notes (e.g. re/notes/rN_*/.rN.c); the engine has no .c under re/
+re/**/*.c
+# Ghidra projects and exports wherever they end up
+*.gpr
+*.rep/
+*.gzf
+
+# ---- Build output and tooling ----
+/build*/
+.venv
+__pycache__/
+*.pyc
+compile_commands.json
+.cache/
+# crash dumps and profiler output
+/core
+core.[0-9]*
+vgcore.*
+perf.data*
+gmon.out
+# local secrets, logs, repository backups
+.env
+*.log
+*.bundle
+
+# ---- Editors ----
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Symbian SDK products, local signing material and game data
+/build*/
+/Internal/
+/Release/
+/group/ABLD.BAT
+/sis/*
+!/sis/*.pkg
+!/re/tools/qa/tests/*.c
+/entities*.json
+/re/tools/qa/golden/
+/devices
+/set
+/file[0-9]*
+*.sis
+*.sisx
+*.exe
+*.obj
+*.mbm
+*.rsc
+*.RSC
+*.cer
+*.key
+*.crt
+*.pem
+*.p12
+*.pfx
+*.der
+*.csr
+.rnd
+*.cfg
+*.sav
+*.pk3
+*.7z
+*.rar
+*.gz
+*.lang
+*.svg
+*.ini
+*.docx
+*.cache
+*.trace
+.project
+.cproject

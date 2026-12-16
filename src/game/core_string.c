@@ -9,6 +9,7 @@
 #include <stdio.h>
 
 #include "core_local.h"
+#include "oe_lang.h"
 
 /* ------------------------------------------------------------ basic fields */
 
@@ -400,19 +401,15 @@ void String_substring(String *out, String *s, int start, int end)
 	String_release(&tmp);
 }
 
-/* 0x00042098  ASCII upper case copy. */
+/* 0x00042098  ASCII and ru-atlas-v1 upper case copy. */
 void String_toUpper(String *out, String *s)
 {
 	String tmp;
 	String_initFields(&tmp);
 	String_copyCtor(&tmp, s);
 	if (tmp.buf) {
-		for (int i = 0; i < s->len + 1; i++) {
-			uint8_t c = (uint8_t)tmp.buf[i];
-			if (c > 0x60 && c < 0x7b)
-				c -= 0x20;
-			tmp.buf[i] = (char)c;
-		}
+		for (int i = 0; i < s->len; i++)
+			tmp.buf[i] = (char)oe_ru_upper((uint8_t)tmp.buf[i]);
 	}
 	String_initFields(out);
 	String_copyCtor(out, &tmp);

@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static SDL_Window *win;
 static SDL_Renderer *ren;
@@ -221,7 +224,11 @@ int Plat_fileWrite(const char *name, const void *data, size_t len)
 		remove(tmp);
 		return -1;
 	}
+#ifdef _WIN32
+	return MoveFileExA(tmp, Plat_dataPath(name), MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+#else
 	return rename(tmp, Plat_dataPath(name)) == 0 ? 0 : -1;
+#endif
 }
 
 int Plat_fileRemove(const char *name) { return remove(Plat_dataPath(name)) == 0 ? 0 : -1; }

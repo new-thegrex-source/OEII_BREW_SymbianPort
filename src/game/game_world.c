@@ -123,6 +123,9 @@ void Game_removeEntitiesAtTile(Game *game, int tx, int ty, int typeMask)
 /* 0x000254c4 */
 void Game_linkEntity(Game *game, Entity *ent, int tx, int ty)
 {
+	/* A custom wall fixture can point outside the edge of the grid. */
+	if ((unsigned)tx >= 32 || (unsigned)ty >= 32)
+		return;
 	if (ent == &game->entities[0])
 		return;
 	if (ent->nextOnTile != NULL || ent->prevOnTile != NULL)
@@ -708,13 +711,14 @@ void Game_openContainer(Entity *entity)
 		Text_getString(app->canvas, 0, id, &text);
 	}
 
-	if ((app->render->mapFlags[tile] & 0x10) == 0) {
+	int eventIndex = Render_findTileEvent(app->render, tile);
+	if (eventIndex < 0 || (app->render->mapFlags[tile] & 0x10) == 0) {
 		String_dtor(&text, 0);
 		return;
 	}
 
 	/* The contents are the opcode-0x2f records of the tile's event. */
-	uint32_t event = app->render->tileEvents[Render_findTileEvent(app->render, tile)];
+	uint32_t event = app->render->tileEvents[eventIndex];
 	int numWords = (int)((event & 0x7ffffff) >> 20) * 3;
 	int base = (int)((event & 0xfffff) >> 9) * 3;
 
@@ -764,7 +768,7 @@ void Game_openContainer(Entity *entity)
 			if (idx == 2 && item->parm == 2) {
 				/* Also list weapon 5 while the event at tile 0x243 is in state 1. */
 				int ev = Render_findTileEvent(app->render, 0x243);
-				if (((app->render->tileEvents[ev] << 2) >> 29) == 1) {
+				if (ev >= 0 && ((app->render->tileEvents[ev] << 2) >> 29) == 1) {
 					beginLootLine(app->canvas);
 					item = EntityDefs_find(app->entityDefs, ETYPE_ITEM, 1, 5);
 					Canvas_addTextArgStr(app->canvas, &item->longName);

@@ -6,14 +6,17 @@
  * A registered callback (Sound_mediaNotify) restarted looping sounds when the
  * play command reported "done".
  *
- * Here IMedia is our own small object: it decodes the .pmd once per resource
- * (Pmd_decode, cached for the run) and plays the PCM on the platform mixer
+ * IMedia gets cached PCM from sound.zip on S60 or the desktop PMD decoder
+ * and plays it on the platform mixer
  * channel with the same index. The "done" notification is delivered by
  * SoundMedia_dispatch(), which Applet_Tick calls once per tick, the place
  * where the BREW shell would have run the callback.
  */
 #include "core_local.h"
 #include "pmd.h"
+#ifdef __SYMBIAN32__
+#include "oe_zip.h"
+#endif
 
 /* BREW media constants used by the original (AEEIMedia.h) */
 enum {
@@ -51,13 +54,51 @@ struct IMedia {
 
 typedef struct PcmEntry {
 	int resId;
-	int tried;
 	int16_t *pcm;
 	int samples;
 } PcmEntry;
 
 static PcmEntry pcmCache[256];
 static int pcmCount;
+
+#ifdef __SYMBIAN32__
+/* re/tools/make_sound.py converts each PMD ahead of time. Keep only the
+ * extracted PCM buffer, including for large music tracks. S60 is little endian. */
+static void load_wav(PcmEntry *e)
+{
+	char name[24];
+	int size = 0, fmt = 0;
+	uint8_t *wav;
+	App_snprintf(name, sizeof(name), "%d.wav", RES_SOUND_BASE + e->resId);
+	wav = oe_zip_read("sound.zip", name, &size);
+	if (!wav || size < 12 || memcmp(wav, "RIFF", 4) || memcmp(wav + 8, "WAVE", 4) ||
+	    core_le32(wav + 4) != size - 8)
+		goto invalid;
+	for (int pos = 12; pos <= size - 8; ) {
+		const uint8_t *chunk = wav + pos;
+		int len = core_le32(chunk + 4);
+		pos += 8;
+		if (len < 0 || len > size - pos)
+			goto invalid;
+		if (!memcmp(chunk, "fmt ", 4)) {
+			fmt = len >= 16 && core_le16(chunk + 8) == 1 && core_le16(chunk + 10) == 1 &&
+			      core_le32(chunk + 12) == PMD_SAMPLE_RATE && core_le16(chunk + 20) == 2 &&
+			      core_le16(chunk + 22) == 16;
+		} else if (!memcmp(chunk, "data", 4)) {
+			if (!fmt || !len || (len & 1))
+				goto invalid;
+			memmove(wav, wav + pos, len);
+			e->pcm = (int16_t *)wav;
+			e->samples = len / 2;
+			return;
+		}
+		pos += len + (len & 1);
+	}
+invalid:
+	free(wav);
+	Oe2_warn("sound.zip/%s missing or invalid (expected mono PCM16 8 kHz)", name);
+}
+#endif
 
 static PcmEntry *pcm_lookup(int resId, const void *data, int size)
 {
@@ -69,14 +110,19 @@ static PcmEntry *pcm_lookup(int resId, const void *data, int size)
 		return NULL;
 	e = &pcmCache[pcmCount++];
 	e->resId = resId;
-	e->tried = 1;
 	e->pcm = NULL;
 	e->samples = 0;
+#ifdef __SYMBIAN32__
+	(void)data;
+	(void)size;
+	load_wav(e);
+#else
 	if (data == NULL || size <= 0 || Pmd_decode(data, (size_t)size, &e->pcm, &e->samples) != 0) {
 		Oe2_warn("sound %d: cannot decode .pmd", resId);
 		e->pcm = NULL;
 		e->samples = 0;
 	}
+#endif
 	return e;
 }
 
@@ -117,8 +163,14 @@ static void media_setVolume(IMedia *m, int volume)
 
 static void media_play(IMedia *m)
 {
+	int loops = 0;
+#ifdef __SYMBIAN32__
+	/* Keep music contiguous across MMF buffers, independent of the UI tick. */
+	if (m->notifyUser->channels[m->channel].loop)
+		loops = -1;
+#endif
 	Audio_setVolume(m->channel, m->volume);
-	Audio_play(m->channel, m->pcm, m->samples, PMD_SAMPLE_RATE, 0);
+	Audio_play(m->channel, m->pcm, m->samples, PMD_SAMPLE_RATE, loops);
 	m->state = MM_STATE_PLAY;
 }
 
@@ -263,6 +315,11 @@ int Sound_findFreeChannel(Sound *snd)
 /* 0x00028860  Load sound resource 4000+idx into channel `slot`. */
 void Sound_loadSound(Sound *snd, int slot, int idx)
 {
+#ifdef __SYMBIAN32__
+	/* Skip the BAR entirely. Sound_createMedia fetches the WAV by resource ID. */
+	Sound_freeChannel(snd, slot);
+	snd->channels[slot].resId = (int16_t)idx;
+#else
 	InputStream res;
 	if (snd->channels[slot].data != NULL)
 		Sound_freeChannel(snd, slot);
@@ -276,6 +333,7 @@ void Sound_loadSound(Sound *snd, int slot, int idx)
 		snd->channels[slot].data = InputStream_getBuffer(&res);
 	}
 	InputStream_dtor(&res, 0);
+#endif
 }
 
 /* 0x000317d8  New media object for channel ch playing the channel's data. */
@@ -294,10 +352,12 @@ int Sound_createMedia(Sound *snd, int ch)
 	/* MM_PARM_CHANNEL_SHARE = 1: the mixer always shares */
 	/* MM_PARM_MEDIA_DATA = {MMD_BUFFER, data, size} */
 	pcm = pcm_lookup(c->resId, c->data, c->size);
-	if (pcm) {
-		m->pcm = pcm->pcm;
-		m->samples = pcm->samples;
+	if (!pcm || !pcm->pcm || pcm->samples <= 0) {
+		media_release(m);
+		return 0;
 	}
+	m->pcm = pcm->pcm;
+	m->samples = pcm->samples;
 	media_setVolume(m, snd->volume);
 	m->notify = Sound_mediaNotify;
 	m->notifyUser = snd->app->sndSys;

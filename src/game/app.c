@@ -13,6 +13,8 @@
 #include <stdio.h>
 
 #include "core_local.h"
+#include "custom_maps.h"
+#include "settings.h"
 
 Applet *g_app;
 
@@ -332,17 +334,17 @@ int App_hasSaveData(Applet *app)
 	String_ctor(&name);
 	for (int i = 2; i < 10; i++) {
 		String_setLength(&name, 0);
-		String_appendCStr_76f0(&name, "SD_");
+		String_appendCStr_76f0(&name, (char *)CustomMaps_savePrefix());
 		String_appendInt(&name, i);
 		if (IFILEMGR_Test(fm, String_cstr(&name)) == SUCCESS)
 			anyData = 1;
 	}
 	String_setLength(&name, 0);
-	String_appendCStr_76f0(&name, "SD_");
+	String_appendCStr_76f0(&name, (char *)CustomMaps_savePrefix());
 	String_appendInt(&name, 0);
 	has0 = IFILEMGR_Test(fm, String_cstr(&name)) == SUCCESS;
 	String_setLength(&name, 0);
-	String_appendCStr_76f0(&name, "SD_");
+	String_appendCStr_76f0(&name, (char *)CustomMaps_savePrefix());
 	String_appendInt(&name, 1);
 	has1 = IFILEMGR_Test(fm, String_cstr(&name)) == SUCCESS;
 	ok = anyData && (has1 || has0) ? App_isConfigValid() : 0;
@@ -446,6 +448,7 @@ Applet *App_create(int screenW, int screenH)
 {
 	Applet *app = NULL;
 	int r;
+	Settings_load(screenW, screenH);
 	deviceW = screenW;
 	deviceH = screenH;
 	r = App_createInstance(0, NULL, NULL, &app);
@@ -602,7 +605,8 @@ void Applet_Tick(Applet *app)
 	SoundMedia_dispatch(app->sndSys);
 
 	app->time = (int32_t)GETUPTIMEMS();
-	Canvas_run(app->canvas);
+	if (!Settings_chooseLanguage(app))
+		Canvas_run(app->canvas);
 	app->lastFrameTime = app->time;
 	if (app->time - app->lastTime2 > 10000)
 		app->lastTime2 = app->time;

@@ -9,6 +9,7 @@
  */
 
 #include "game.h"
+#include "custom_maps.h"
 
 /* Save-file chunk magics (little-endian ASCII) */
 #define MAGIC_CONFIG_HEAD 0x47464348 /* "HCFG" */
@@ -42,7 +43,7 @@
 static void saveFileName(String *name, int n)
 {
 	String_setLength(name, 0);
-	String_appendCStr_76f0(name, "SD_");
+	String_appendCStr_76f0(name, (char *)CustomMaps_savePrefix());
 	String_appendInt(name, n);
 }
 
@@ -164,6 +165,11 @@ void Game_doChangeMap(Game *game)
 
 	if (game->pendingChangeMap == 0)
 		return;
+	/* Some editors use destination IDs outside the 14 built-in levels. */
+	if (CustomMaps_active() && (game->pendingChangeMap & 0xff) >= 14) {
+		game->pendingChangeMap = 0;
+		return;
+	}
 
 	app->player->critCounter = 0;
 	app->player->lastTarget = NULL;

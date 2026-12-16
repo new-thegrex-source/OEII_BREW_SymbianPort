@@ -18,6 +18,7 @@
 typedef struct ModData {
 	uint8_t *data;
 	size_t size;
+	const char *(*translate)(uint32_t off); /* Optional text-only overrides. */
 } ModData;
 
 /* 0 ok, -1 missing/unreadable, -2 wrong build (size/CRC mismatch). */

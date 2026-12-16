@@ -38,14 +38,14 @@ static int travelLevelPoint(int levelIdx)
 	return ModData_s32(&g_mod, MOD_TRAVEL_LEVEL_POINT + (uint32_t)levelIdx * 4u);
 }
 
-static int travelPointX(int point)
+static int travelPointX(int point, int scale)
 {
-	return ModData_s16(&g_mod, MOD_TRAVEL_POINT_XY + (uint32_t)point * 4u);
+	return (ModData_s16(&g_mod, MOD_TRAVEL_POINT_XY + (uint32_t)point * 4u) * scale + 32768) >> 16;
 }
 
-static int travelPointY(int point)
+static int travelPointY(int point, int scale)
 {
-	return ModData_s16(&g_mod, MOD_TRAVEL_POINT_XY + (uint32_t)point * 4u + 2u);
+	return (ModData_s16(&g_mod, MOD_TRAVEL_POINT_XY + (uint32_t)point * 4u + 2u) * scale + 32768) >> 16;
 }
 
 /* String_appendInt (0x7750): snprintf "%d" then append. */
@@ -527,12 +527,19 @@ void Canvas_drawStoryScreen(Canvas *canvas)
 	int sw = canvas->screenRect[2], sh = canvas->screenRect[3];
 	Graphics_setColor(canvas->graphics, (int)0xff000000);
 	Graphics_fillRect(canvas->graphics, 0, 0, sw, sh);
-	Canvas_drawRegion(canvas, &canvas->imgScrollStory, 0, 0, 0xb0, 0xb0, 0, sw >> 1, sh >> 1, 0x30, 0, 0);
-	Canvas_drawRegion(canvas, &canvas->imgStoryPages, 0, canvas->storyPage * 0xb0, 0xb0, 0xb0, 0,
-	                  sw >> 1, sh >> 1, 0x30, 0xb, 0);
-
-	int left = (sw >> 1) - 0x58;
-	int y = (sh >> 1) + 0x58 - 8;
+	int side = 176;
+	if (brewUi.scaled && sh < side) {
+		side = sh;
+		int x = (sw - side) / 2;
+		Render_drawPage(&canvas->imgScrollStory, 0, 176, x, 0, side, side, 0);
+		Render_drawPage(&canvas->imgStoryPages, canvas->storyPage * 176, 176, x, 0, side, side, 1);
+	} else {
+		Canvas_drawRegion(canvas, &canvas->imgScrollStory, 0, 0, 176, 176, 0, sw >> 1, sh >> 1, 0x30, 0, 0);
+		Canvas_drawRegion(canvas, &canvas->imgStoryPages, 0, canvas->storyPage * 176, 176, 176, 0,
+		                  sw >> 1, sh >> 1, 0x30, 0xb, 0);
+	}
+	int left = (sw - side) / 2;
+	int y = (sh + side) / 2 - 8;
 	int bob = bobOffset((g_app->time / 100) & 3);
 
 	if (canvas->storyPage > 0) {
@@ -545,7 +552,7 @@ void Canvas_drawStoryScreen(Canvas *canvas)
 	String_setLength(&canvas->scratch, 0);
 	Text_getString(canvas, 0, canvas->storyPage < canvas->storyPageCount - 1 ? 0x49 : 0x31, &canvas->scratch);
 	TextUtil_dehyphenate(g_app->textUtil, &canvas->scratch);
-	int right = left + 0x9c;
+	int right = left + side - 20;
 	Canvas_drawImageSimple(canvas, &g_app->menuSystem->imgCursor,
 	                       right - canvas->scratch.len * 7 + bob - 5, y, 10);
 	Canvas_drawString(canvas, &canvas->scratch, right, y, 10);
@@ -661,9 +668,21 @@ void Canvas_drawTravelMap(Canvas *canvas)
 	int lastVisited = g_app->player->highestMap - 1;
 	int bob = bobOffset((g_app->time / 200) % 4);
 
-	int ox = (canvas->screenRect[2] - canvas->imgTravelMap.width) / 2 - canvas->viewRect[0];
-	int oy = (canvas->screenRect[3] - canvas->imgTravelMap.height) / 2 - canvas->viewRect[1];
-	Canvas_drawImageSimple(canvas, &canvas->imgTravelMap, ox, oy, 0);
+	/* Fit the route to a short landscape screen without shrinking the
+	 * level name and Enter prompt along with the map. */
+	Image *map = &canvas->imgTravelMap;
+	int mapW = map->width, mapH = map->height, scale = 65536;
+	if (brewUi.scaled && mapH > canvas->screenRect[3]) {
+		mapH = canvas->screenRect[3];
+		scale = (mapH << 16) / map->height;
+		mapW = (map->width * scale + 32768) >> 16;
+	}
+	int ox = (canvas->screenRect[2] - mapW) / 2 - canvas->viewRect[0];
+	int oy = (canvas->screenRect[3] - mapH) / 2 - canvas->viewRect[1];
+	if (scale == 65536)
+		Canvas_drawImageSimple(canvas, map, ox, oy, 0);
+	else
+		Render_drawPage(map, 0, map->height, ox + canvas->viewRect[0], oy + canvas->viewRect[1], mapW, mapH, 0);
 
 	int blinkMode = ((g_app->time / 300) & 1) == 0 ? 0xc : 0;
 	Graphics_setColor(g, (int)0xff000000);
@@ -672,17 +691,17 @@ void Canvas_drawTravelMap(Canvas *canvas)
 		int pt = travelLevelPoint(i);
 		if (i <= lastVisited && !(canvas->travelTo == pt && canvas->travelNode == canvas->travelTo)) {
 			Canvas_drawRegion(canvas, &canvas->imgMapNode, 0, 0, 0x14, 0x14, 0,
-			                  travelPointX(pt) + ox, travelPointY(pt) + oy, 0x30, 0, 0);
+			                  travelPointX(pt, scale) + ox, travelPointY(pt, scale) + oy, 0x30, 0, 0);
 		}
 		if (canvas->drawLoading != pt)
 			continue;
 		for (int k = canvas->drawLoading; canvas->travelNode + canvas->travelStep != k; k += canvas->travelStep) {
 			if (canvas->travelTo == k) {
 				Canvas_drawRegion(canvas, &canvas->imgMapNode, 0, 0, 0x14, 0x14, 0,
-				                  travelPointX(k) + ox, travelPointY(k) + oy, 0x30, blinkMode, 0);
+				                  travelPointX(k, scale) + ox, travelPointY(k, scale) + oy, 0x30, blinkMode, 0);
 			} else if (canvas->drawLoading == k) {
 				Canvas_drawRegion(canvas, &canvas->imgMapNode, 0, 0, 0x14, 0x14, 0,
-				                  travelPointX(pt) + ox, travelPointY(pt) + oy, 0x30, 0, 0);
+				                  travelPointX(pt, scale) + ox, travelPointY(pt, scale) + oy, 0x30, 0, 0);
 			}
 		}
 	}
@@ -690,7 +709,7 @@ void Canvas_drawTravelMap(Canvas *canvas)
 	String_setLength(&canvas->scratch, 0);
 	Text_getString(canvas, 3, g_app->game->levelNames[levelIdx], &canvas->scratch);
 	TextUtil_dehyphenate(g_app->textUtil, &canvas->scratch);
-	Canvas_drawString(canvas, &canvas->scratch, ox + canvas->imgTravelMap.width / 2, oy + 4, 0x11);
+	Canvas_drawString(canvas, &canvas->scratch, ox + mapW / 2, oy + 4, 0x11);
 
 	for (int i = 0; i < NUM_TRAVEL_LEVELS; i++) {
 		int k = canvas->drawLoading;
@@ -701,12 +720,12 @@ void Canvas_drawTravelMap(Canvas *canvas)
 				String_setLength(&canvas->scratch, 0);
 				Text_getString(canvas, 0, 0x30, &canvas->scratch);
 				TextUtil_dehyphenate(g_app->textUtil, &canvas->scratch);
-				int bx = canvas->imgTravelMap.width + ox;
-				int by = canvas->imgTravelMap.height + oy - 4;
+				int bx = mapW + ox;
+				int by = mapH + oy - 4;
 				Canvas_drawString(canvas, &canvas->scratch, bx - 7, by, 10);
 				Canvas_drawImageSimple(canvas, &g_app->menuSystem->imgCursor, bx + bob - 0x2e, by, 10);
 			} else if (canvas->drawLoading != k) {
-				Graphics_fillCircle(g, travelPointX(k) + ox, travelPointY(k) + oy, 3);
+				Graphics_fillCircle(g, travelPointX(k, scale) + ox, travelPointY(k, scale) + oy, 3);
 			}
 		}
 	}

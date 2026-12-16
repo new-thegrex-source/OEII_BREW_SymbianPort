@@ -609,14 +609,15 @@ void Hud_drawStatusBar(Hud *hud)
 	Hud_drawSpeechBubble(hud, 0, 0);
 }
 
-/* 0x0000cb04 */
+/* 0x0000cb04. The UI grid also covers messages, dialogs and soft keys. */
 void Hud_draw(Hud *hud)
 {
 	Hud_drawTopBar(hud);
 	Hud_drawOverlays(hud);
 	Hud_drawStatusBar(hud);
+	if (g_app->canvas->hideHud)
+		Hud_drawControlsHelp(hud);
 }
-
 /* 0x0000e71c
  * Cinematic captions: caption2 at the top in the large font, caption1 above
  * the bottom of the view. */

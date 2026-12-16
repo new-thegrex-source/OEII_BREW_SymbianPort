@@ -11,6 +11,9 @@
  */
 
 #include "game.h"
+#include "settings.h"
+#include "render_local.h"
+#include "custom_maps.h"
 
 /* Strings in the executable's data area. */
 #define MOD_STR_SAVE_NOTHING   0x46418u /* "Save state didn't save anything." */
@@ -109,18 +112,146 @@ static void loadScratchText(Canvas *canvas, int group, int id)
 	TextUtil_dehyphenate(g_app->textUtil, &canvas->scratch);
 }
 
+/* Shared by startup, HUD scale changes and S60 layout notifications. Only geometry
+ * changes here. Never restart a map, a script or the applet on rotation. */
+static void layoutScreen(Canvas *canvas, int fullView)
+{
+	Applet *app = g_app;
+	int w, vw, sh, avail;
+	int16_t renderH;
+	canvas->hasStatusBar = 0;
+	canvas->screenRect[0] = 0;
+	canvas->screenRect[1] = 0;
+	/* Lay out all text, frames, soft keys and hit areas in the same units.
+	 * The 3D framebuffer and app->cxScreen/cyScreen stay in native pixels. */
+	int scale = Settings_hudScale();
+	canvas->screenRect[2] = (int16_t)(app->cxScreen * 100 / scale);
+	canvas->screenRect[3] = (int16_t)(app->cyScreen * 100 / scale);
+	canvas->usableHeight = canvas->screenRect[3];
+	canvas->viewRect[2] = 0;
+	canvas->viewRect[3] = 0;
+
+	/* the screen width is kept even */
+	if (canvas->screenRect[2] & 1)
+		canvas->screenRect[2]--;
+	Brew_setUiSize(scale == 100 ? app->cxScreen : canvas->screenRect[2], canvas->screenRect[3]);
+
+	{
+		int16_t size = (int16_t)debugConfig(app, MOD_CFG_VIEW_SIZE, 0);
+		if (size > 0 && size <= canvas->screenRect[2] && size <= canvas->screenRect[3]) {
+			canvas->viewRect[2] = size;
+		} else {
+			canvas->viewRect[2] = canvas->screenRect[2];
+			size = canvas->screenRect[3];
+		}
+		canvas->viewRect[3] = size;
+	}
+
+	/* characters per line (7 px font) for the various text boxes */
+	w = canvas->screenRect[2];
+	canvas->textWidths[2] = (w - 2) / 7;
+	canvas->textWidths[3] = (w - 9) / 7;
+	canvas->textWidths[1] = (w - 23) / 7;
+	canvas->textWidths[0] = canvas->textWidths[1];
+	canvas->textWidths[4] = canvas->textWidths[3];
+	vw = canvas->viewRect[2];
+	canvas->textWidths[7] = vw / 7;
+	canvas->textWidths[5] = (vw - 23) / 7;
+	canvas->textWidths[6] = (vw - 53) / 7;
+	canvas->largeScreen = vw >= 0xb0;
+
+	/* 3D view: 20 px HUD bar above, 15 px below (35 total); keep a 20 px
+	 * status bar on tall screens and an even render height */
+	sh = canvas->screenRect[3];
+	renderH = (int16_t)(canvas->viewRect[3] - 35);
+	if (sh < 0x94) {
+		canvas->usableHeight = (int16_t)sh;
+	} else {
+		int gap = sh - canvas->viewRect[3];
+		if (gap < 20)
+			renderH = (int16_t)(renderH - (20 - gap));
+		canvas->hasStatusBar = 1;
+		canvas->usableHeight = (int16_t)(sh - 20);
+	}
+	if (!brewUi.scaled && (renderH & 1))
+		renderH = (int16_t)(renderH - 1);
+	canvas->viewRect[0] = (int16_t)((w - vw) / 2);
+	canvas->viewRect[3] = (int16_t)(renderH + 35);
+	avail = canvas->hasStatusBar ? canvas->usableHeight : sh;
+	canvas->viewRect[1] = (int16_t)((avail - canvas->viewRect[3]) / 2);
+	canvas->screenCenterX = vw / 2;
+	canvas->screenCenterY = canvas->viewRect[3] / 2;
+	canvas->renderRect[0] = canvas->viewRect[0];
+	canvas->renderRect[1] = (int16_t)(canvas->viewRect[1] + 20);
+	canvas->renderRect[2] = (int16_t)vw;
+	canvas->renderRect[3] = renderH;
+	Render_setScreenRect(app->render, fullView ? canvas->viewRect : canvas->renderRect);
+	if (canvas->viewRect[1] + canvas->viewRect[3] == canvas->usableHeight - 1)
+		canvas->usableHeight = (int16_t)(canvas->usableHeight - 1);
+}
+
+int App_resize(Applet *app, int w, int h)
+{
+	Canvas *cv = app->canvas;
+	Render *r = app->render;
+	IBitmap *screen = Brew_screen();
+	MenuSystem *ms = app->menuSystem;
+	if (w == app->cxScreen && h == app->cyScreen) return 1;
+	if (w < 128 || h < 128 || w > 2048 || h > 2048) return 0;
+	uint16_t *pixels = calloc((size_t)w * h, sizeof *pixels);
+	if (!pixels) return 0;
+	int32_t *depth = realloc(r->columnDepth, w * sizeof *depth);
+	if (!depth) {
+		free(pixels);
+		return 0;
+	}
+	r->columnDepth = depth;
+	r->width = w & ~1;
+	free(screen->px);
+	screen->px = pixels;
+	screen->width = screen->pitch = app->cxScreen = w;
+	screen->height = app->cyScreen = h;
+	Render_syncScreenDib(r);
+	Canvas_updateLayout(cv);
+	if (cv->state == ST_MENU && (ms->menu == 0x11 || ms->menu == 0x66)) {
+		int row = ms->selectedIndex;
+		Menu_initMenu(app->menu, ms->menu);
+		ms->selectedIndex = row < ms->numItems ? row : 0;
+	} else if (cv->state == ST_MENU && ((ms->menu >= 5 && ms->menu <= 12) ||
+	           (ms->menu >= 0x68 && ms->menu <= 0x6f && ms->menu != 0x6c))) {
+		/* Help and About wrap their text when the menu is built. */
+		int top = ms->scrollIndex, count = ms->numItems;
+		Menu_initMenu(app->menu, ms->menu);
+		if (count > 0) ms->scrollIndex = ms->selectedIndex = top * ms->numItems / count;
+	}
+	return 1;
+}
+
+void Canvas_updateLayout(Canvas *cv)
+{
+	Applet *app = g_app;
+	Render *r = app->render;
+	IBitmap *screen = Brew_screen();
+	int full = r->fbOffsetY == Brew_uiY(cv->viewRect[1]);
+	layoutScreen(cv, full);
+	r->framebuffer = screen->px + screen->pitch * r->fbOffsetY + r->fbOffsetX;
+	Graphics_setClip(cv->graphics, 0, 0, cv->screenRect[2], cv->screenRect[3]);
+	cv->hud->maxChars = (cv->viewRect[2] - 4) / 7;
+	cv->automapFirstFrame = 0;
+	ParticleSystem_freeAll(app->particles);
+	app->particles->scale = (cv->renderRect[2] << 16) / 0x8000;
+	app->particles->heightFactor = (cv->renderRect[3] << 16) / 0x9400;
+	MenuSystem_adjustPoints(app->menuSystem);
+	if (cv->state == ST_DIALOG) Canvas_reflowDialog(cv);
+	if (cv->state != ST_LOGOS) Canvas_refreshSoftKeys(cv);
+}
+
 /* 0x0003e7dc */
 int Canvas_startup(Canvas *canvas)
 {
 	Applet *app = g_app;
-	int frames, w, vw, sh, avail;
-	int16_t renderH;
+	int frames;
 
-	canvas->screenRect[0] = 0;
-	canvas->screenRect[1] = 0;
-	canvas->screenRect[2] = (int16_t)app->cxScreen;
-	canvas->screenRect[3] = (int16_t)app->cyScreen;
-	canvas->usableHeight = (int16_t)app->cyScreen;
 	canvas->mapStringGroup = -1;
 
 	if (!Text_loadStringGroup(canvas, 0) || !Text_loadStringGroup(canvas, 3))
@@ -171,67 +302,9 @@ int Canvas_startup(Canvas *canvas)
 	canvas->vibrateEndTime = 0;
 	canvas->viewZ = 0x24;
 	canvas->f2cc = 0xc;
-	canvas->viewRect[2] = 0;
-	canvas->viewRect[3] = 0;
-
-	/* the screen width is kept even */
-	if (canvas->screenRect[2] & 1)
-		canvas->screenRect[2]--;
-
-	{
-		int16_t size = (int16_t)debugConfig(app, MOD_CFG_VIEW_SIZE, 0);
-		if (size != 0) {
-			canvas->viewRect[2] = size;
-		} else {
-			canvas->viewRect[2] = canvas->screenRect[2];
-			size = canvas->screenRect[3];
-		}
-		canvas->viewRect[3] = size;
-	}
 	canvas->dialogPortrait = -1;
-
-	/* characters per line (7 px font) for the various text boxes */
-	w = canvas->screenRect[2];
-	canvas->textWidths[2] = (w - 2) / 7;
-	canvas->textWidths[3] = (w - 9) / 7;
-	canvas->textWidths[1] = (w - 23) / 7;
-	canvas->textWidths[0] = canvas->textWidths[1];
-	canvas->textWidths[4] = canvas->textWidths[3];
-	vw = canvas->viewRect[2];
-	canvas->textWidths[7] = vw / 7;
-	canvas->textWidths[5] = (vw - 23) / 7;
-	canvas->textWidths[6] = (vw - 53) / 7;
-	canvas->largeScreen = vw >= 0xb0;
-
-	/* 3D view: 20 px HUD bar above, 15 px below (35 total); keep a 20 px
-	 * status bar on tall screens and an even render height */
-	sh = canvas->screenRect[3];
-	renderH = (int16_t)(canvas->viewRect[3] - 35);
-	if (sh < 0x94) {
-		canvas->usableHeight = (int16_t)sh;
-	} else {
-		int gap = sh - canvas->viewRect[3];
-		if (gap < 20)
-			renderH = (int16_t)(renderH - (20 - gap));
-		canvas->hasStatusBar = 1;
-		canvas->usableHeight = (int16_t)(sh - 20);
-	}
-	if (renderH & 1)
-		renderH = (int16_t)(renderH - 1);
-	canvas->viewRect[0] = (int16_t)((w - vw) / 2);
-	canvas->viewRect[3] = (int16_t)(renderH + 35);
-	avail = canvas->hasStatusBar ? canvas->usableHeight : sh;
-	canvas->viewRect[1] = (int16_t)((avail - canvas->viewRect[3]) / 2);
-	canvas->screenCenterX = vw / 2;
-	canvas->screenCenterY = canvas->viewRect[3] / 2;
-	canvas->renderRect[0] = canvas->viewRect[0];
-	canvas->renderRect[1] = (int16_t)(canvas->viewRect[1] + 20);
-	canvas->renderRect[2] = (int16_t)vw;
-	canvas->renderRect[3] = renderH;
-	Render_setScreenRect(app->render, canvas->renderRect);
-	if (canvas->viewRect[1] + canvas->viewRect[3] == canvas->usableHeight - 1)
-		canvas->usableHeight = (int16_t)(canvas->usableHeight - 1);
-
+	layoutScreen(canvas, 0);
+	if (!app->render->columnDepth) return 0;
 	if (!Hud_startup(canvas->hud, canvas->largeScreen))
 		return 0;
 
@@ -283,6 +356,7 @@ void Canvas_shutdown(Canvas *canvas)
 	Applet *app = g_app;
 	int i;
 
+	Canvas_releaseDialogSource();
 	App_freeImage(app, &canvas->imgLogos);
 	App_freeImage(app, &canvas->imgFont);
 	App_freeImage(app, &canvas->imgFontLarge);
@@ -409,6 +483,7 @@ void Canvas_backToMain(Canvas *canvas, int load)
 {
 	Applet *app = g_app;
 
+	CustomMaps_clear();
 	canvas->mapId = 0;
 	if (load == 0) {
 		loadScratchText(canvas, 0, 0x2f);
@@ -461,7 +536,7 @@ void Canvas_loadMapEx(Canvas *canvas, int mapId, int force)
 		return;
 	}
 	loadScratchText(canvas, 0, 0x2f);
-	Canvas_setState(canvas, IS_TRAVEL_MAP(canvas->mapId) ? ST_TRAVELMAP : ST_LOADING);
+	Canvas_setState(canvas, IS_TRAVEL_MAP(mapId) && !CustomMaps_override(mapId) ? ST_TRAVELMAP : ST_LOADING);
 }
 
 /* 0x0002730c Load canvas->mapId and drop the player in. Returns 0 on failure. */
@@ -884,7 +959,6 @@ int Canvas_updatePlaying(Canvas *canvas)
 		Graphics_setColor(canvas->graphics, COLOR_BLACK);
 		Graphics_fillRect(canvas->graphics, 0, 0, canvas->viewRect[2], canvas->viewRect[3]);
 		Hud_draw(canvas->hud);
-		Hud_drawControlsHelp(canvas->hud);
 	} else if (!Game_isCinematicActive(app->game)) {
 		Hud_draw(canvas->hud);
 	}
@@ -1019,8 +1093,8 @@ void Canvas_renderView(Canvas *canvas, int x, int y, int angle)
 
 	if (canvas->state == ST_LOCKPICK) {
 		/* the lock with its pins */
-		Render_draw2DSprite(app->render, 0xd, canvas->lockCorrectHits, canvas->screenCenterX - 0x2c,
-		                    canvas->renderRect[1] + 0x14, 0, 0, 0x100, 0);
+		Render_draw2DSprite(app->render, 0xd, canvas->lockCorrectHits, app->render->centerX - 0x2c,
+		                    app->render->fbOffsetY + 0x14, 0, 0, 0x100, 0);
 	} else if (canvas->state != ST_CINEMATIC && app->player->statusEffects[SE_TINT].turns > 0) {
 		Render_tintScreen(app->render);
 	}
@@ -1120,8 +1194,16 @@ void Canvas_run(Canvas *canvas)
 
 	case ST_LOADING:
 		if (canvas->loadType == 0) {
-			if (!Canvas_doLoadMap(canvas))
+			if (!Canvas_doLoadMap(canvas)) {
+				/* A custom map may exceed the renderer's media budget.
+				 * Avoid retrying a failed load on every single tick. */
+				if (CustomMaps_active()) {
+					InputStream_close(&app->render->mapFile);
+					app->game->loadType = app->game->loadedFromSave = app->game->skipLevel = 0;
+					Canvas_backToMain(canvas, 0);
+				}
 				return;
+			}
 		} else {
 			Game_loadSaveGame(app->game, canvas->loadType);
 			Hud_addMessageFile(app->hud, 0, 0x2a);
@@ -1203,7 +1285,7 @@ void Canvas_run(Canvas *canvas)
 		else if (type & SAVE_THEN_EXIT)
 			Applet_shutdown(app);
 		else if (type & SAVE_THEN_TRAVEL)
-			Canvas_setState(canvas, IS_TRAVEL_MAP(canvas->mapId) ? ST_TRAVELMAP : ST_LOADING);
+			Canvas_setState(canvas, IS_TRAVEL_MAP(canvas->mapId) && !CustomMaps_override(canvas->mapId) ? ST_TRAVELMAP : ST_LOADING);
 		else if (type & SAVE_THEN_MENU)
 			MenuSystem_setMenu(canvas->menuSystem, 1);
 		else if (type & SAVE_THEN_MENU16)

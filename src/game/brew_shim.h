@@ -63,6 +63,19 @@ int IBITMAP_CreateCompatibleBitmap(IBitmap *b, IBitmap **out, int w, int h);
 
 /* The phone screen. Everything (3D view, HUD, menus) is drawn into this. */
 IBitmap *Brew_screen(void);
+
+/* Map shared 2D pixel edges, not individual glyph widths. Adjacent tiles,
+ * text and primitives must meet at the same physical pixel at 125/150/175%. */
+typedef struct BrewUiGrid {
+	int width, height;         /* logical clip bounds */
+	int stepX, stepY;          /* native pixels per UI pixel, 16.16 */
+	int scaled;
+} BrewUiGrid;
+extern BrewUiGrid brewUi;
+void Brew_setUiSize(int w, int h);
+static inline int Brew_uiX(int x) { return (x * brewUi.stepX + 0x8000) >> 16; }
+static inline int Brew_uiY(int y) { return (y * brewUi.stepY + 0x8000) >> 16; }
+
 /* Create/resize the screen; called once at startup. */
 void Brew_initScreen(int w, int h);
 /* Copy the screen to the window (IDISPLAY_Update). */

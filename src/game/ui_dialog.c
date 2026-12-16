@@ -16,6 +16,7 @@
  */
 
 #include "game.h"
+#include "settings.h"
 
 /* Signed-byte bob offsets (same table the font uses for wobbling text). */
 #define MOD_WOBBLE_TABLE 0x47168u
@@ -36,6 +37,33 @@ enum { MAX_HELP_MESSAGES = 16 };
 #define AVK_SOFT1 0xe036
 #define AVK_SOFT2 0xe037
 
+/* Keep the unwrapped text for rotation, including explicit paragraph
+ * breaks. Rebuild only line geometry, without replaying the dialog action. */
+static String dialogSource;
+
+void Canvas_reflowDialog(Canvas *cv)
+{
+	int flags = cv->dialogFlags, oldTop = cv->dialogTopLine;
+	int oldLines = cv->dialogNumLines;
+	int start = cv->dialogStartTime, typed = cv->dialogTypeLine;
+	void *item = cv->dialogItem;
+	String src;
+	if (!dialogSource.len) return;
+	String_copyCtor(&src, &dialogSource);
+	Canvas_setupDialog(cv, &src, cv->dialogStyle, flags | DLG_SILENT);
+	String_release(&src);
+	cv->dialogFlags = flags;
+	cv->dialogItem = item;
+	cv->dialogStartTime = start;
+	if (oldLines) cv->dialogTopLine = oldTop * cv->dialogNumLines / oldLines;
+	cv->dialogTypeLine = typed;
+}
+
+void Canvas_releaseDialogSource(void)
+{
+	String_release(&dialogSource);
+}
+
 /*
  * 0x0002fed8
  * Wraps the text for the given style into Canvas.dialogText, builds the line
@@ -48,6 +76,8 @@ void Canvas_setupDialog(Canvas *canvas, String *text, int style, int flags)
 	String tmp;
 	int len, i, lineStart;
 
+	String_setLength(&dialogSource, 0);
+	String_appendString(&dialogSource, text);
 	String_ctor(&tmp);
 	canvas->dialogViewLines = (style == 3) ? 6 : 4;
 	String_setLength(out, 0);
@@ -110,7 +140,7 @@ void Canvas_setupDialog(Canvas *canvas, String *text, int style, int flags)
 	canvas->dialogNumLines = 0;
 	lineStart = 0;
 	for (i = 0; i < len; i++) {
-		if ((uint8_t)out->buf[i] == '|') {
+		if ((uint8_t)out->buf[i] == '|' && canvas->dialogNumLines + 1 < (int)(sizeof canvas->dialogLines / (2 * sizeof *canvas->dialogLines))) {
 			canvas->dialogLines[canvas->dialogNumLines * 2] = (int16_t)lineStart;
 			canvas->dialogLines[canvas->dialogNumLines * 2 + 1] = (int16_t)(i - lineStart);
 			lineStart = i + 1;
@@ -239,6 +269,8 @@ void Canvas_drawDialog(Canvas *canvas)
 		textX = 0xf;
 		boxY = (int16_t)(canvas->renderRect[1] + (canvas->renderRect[3] >> 1));
 		boxH = 0x4e;
+		if (brewUi.scaled && boxY + 88 > canvas->viewRect[3])
+			boxY = (int16_t)(canvas->viewRect[3] - 88);
 		Canvas_drawDialogFrame(canvas, boxX, boxY - 0xc, boxW, 100, 0);
 		break;
 	case 4:
@@ -266,6 +298,9 @@ void Canvas_drawDialog(Canvas *canvas)
 
 	if (canvas->dialogFlags & DLG_TALL) {
 		boxY = (int16_t)(canvas->renderRect[1] + 0x28);
+		/* Fit the eight 12-pixel lines above the lower HUD and soft keys. */
+		if (brewUi.scaled && boxY + 0x14 + 100 > canvas->viewRect[3])
+			boxY = (int16_t)(canvas->viewRect[3] - 0x14 - 100);
 		boxH = (int16_t)(canvas->viewRect[3] - boxY - 0x14);
 	}
 

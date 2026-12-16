@@ -432,6 +432,20 @@ void MenuSystem_loadAbout(Menu *tmp)
 {
 	addCentredTitleId(tmp, 0x123);
 	addIdItem(tmp, 0x81, 0);
+	/* Keep the original S60 port attribution above the localized support
+	 * block in both languages, independent of the address in the BAR. */
+	if (g_app->canvas->textWidths[0] >= 38) {
+		addLiteralItem(tmp, "Symbian Port by The.GreX Software 2026", 0);
+	} else if (g_app->canvas->viewRect[2] >= 176) {
+		addLiteralItem(tmp, "Symbian Port by", 0);
+		addLiteralItem(tmp, "The.GreX Software 2026", 0);
+	} else {
+		String credit;
+		String_ctorCStr(&credit, "Symbian Port by The.GreX Software 2026");
+		MenuSystem_loadHelpItems(tmp, &credit, 0);
+		String_dtor(&credit, 0);
+	}
+	addBlankItem(tmp, 0);
 	MenuSystem_loadHelpResource(tmp, 8);
 }
 

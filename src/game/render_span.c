@@ -565,6 +565,66 @@ static int blend_mul(int dst, int src, int arg) /* 0x000080f4 mode 11 */
 	return Color565_mul(dst, src);
 }
 
+/* Rasterise UI bitmaps directly into the native screen. Each destination
+ * pixel blends with its own 3D background. No resampling of the scene or
+ * intermediate full-screen allocation is required. */
+static void drawScaledImage(Image *img, int x0, int y0, int stepX, int stepY, int sx, int sy, int w, int h,
+                            int (*blend)(int, int, int), int arg)
+{
+	IBitmap *dst = Brew_screen();
+	IBitmap *src = img->bitmap;
+	const uint16_t *bits;
+	int pitch, sw, sh, key = -1;
+	if (blend && img->dib) {
+		bits = (const uint16_t *)img->dib->pBmp;
+		pitch = img->dib->nPitch >> 1;
+		sw = img->dib->cx;
+		sh = img->dib->cy;
+		if (img->transparent) key = 0xf81f;
+	} else if (src) {
+		bits = src->px;
+		pitch = src->pitch;
+		sw = src->width;
+		sh = src->height;
+		if (img->transparent) key = (uint16_t)src->transparent;
+	} else {
+		return;
+	}
+	if (sx < 0) { x0 -= sx * stepX; w += sx; sx = 0; }
+	if (sy < 0) { y0 -= sy * stepY; h += sy; sy = 0; }
+	if (sx + w > sw) w = sw - sx;
+	if (sy + h > sh) h = sh - sy;
+	if (w <= 0 || h <= 0) return;
+	for (int j = 0; j < h; j++) {
+		const uint16_t *row = bits + (sy + j) * pitch + sx;
+		int bottom = (y0 + (j + 1) * stepY + 0x8000) >> 16;
+		for (int y = (y0 + j * stepY + 0x8000) >> 16; y < bottom; y++) {
+			uint16_t *out = dst->px + y * dst->pitch;
+			int x = (x0 + 0x8000) >> 16;
+			for (int i = 0; i < w; i++) {
+				int end = (x0 + (i + 1) * stepX + 0x8000) >> 16;
+				uint16_t c = row[i];
+				if (c == key) { x = end; continue; }
+				for (; x < end; x++)
+					out[x] = blend ? (uint16_t)blend(out[x], c, arg) : c;
+			}
+		}
+	}
+}
+
+/* Fit a full-width page of artwork into an on-screen UI rectangle.
+ * Navigation labels are drawn separately at the selected font size. */
+void Render_drawPage(Image *img, int sy, int rows, int x, int y, int w, int h, int multiply)
+{
+	if (img->width <= 0 || rows <= 0 || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+	    x + w > brewUi.width || y + h > brewUi.height) return;
+	int x0 = Brew_uiX(x), y0 = Brew_uiY(y);
+	int stepX = ((Brew_uiX(x + w) - x0) << 16) / img->width;
+	int stepY = ((Brew_uiY(y + h) - y0) << 16) / rows;
+	drawScaledImage(img, x0 << 16, y0 << 16, stepX, stepY, 0, sy, img->width, rows,
+	                multiply ? blend_mul : NULL, 0);
+}
+
 /* 0x00031d4c Draw part of an image at screen (dx, dy): blend 0/8/9 = plain
  * blit (colour-keyed if the image is transparent), 1..7/10/11 per-pixel
  * blend into the screen, 12 = nothing. */
@@ -584,7 +644,8 @@ void Render_drawImage(Render *render, Image *img, int dx, int dy, int sx, int sy
 	}
 	if (dx + w > canvas->screenRect[2])
 		w = canvas->screenRect[2] - dx;
-	if (dy < 0) { /* note: the original does not move sy here */
+	if (dy < 0) {
+		if (brewUi.scaled) sy -= dy; /* preserve the original unscaled clipping */
 		h += dy;
 		dy = 0;
 	} else if (canvas->screenRect[3] < dy) {
@@ -612,14 +673,21 @@ void Render_drawImage(Render *render, Image *img, int dx, int dy, int sx, int sy
 		break;
 	case 11: fn = blend_mul; break;
 	case 12: return;
-	default: { /* 0, 8, 9 and anything else: IBITMAP_BltIn */
+	default: fn = NULL; break;
+	}
+
+	if (brewUi.scaled) {
+		drawScaledImage(img, dx * brewUi.stepX, dy * brewUi.stepY, brewUi.stepX, brewUi.stepY,
+		                sx, sy, w, h, fn, arg);
+		return;
+	}
+	if (!fn) { /* 0, 8, 9 and anything else: IBITMAP_BltIn */
 		IBitmap *dst = g_app->deviceBitmap ? g_app->deviceBitmap : Brew_screen();
 		if (img->bitmap == NULL)
 			return; /* the original fell back to the image's IDIB */
 		IBITMAP_BltIn(dst, dx, dy, w, h, img->bitmap, sx, sy,
 		              img->transparent == 0 ? AEE_RO_COPY : AEE_RO_TRANSPARENT);
 		return;
-	}
 	}
 
 	/* the original reads the source through the image's IDIB */

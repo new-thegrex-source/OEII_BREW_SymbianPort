@@ -23,30 +23,17 @@ _LIT(KOeCaption, "Orcs & Elves");
 
 class COeAppUi;
 
-/* Phone-side framebuffer the engine scales into. Sized to the actual screen at runtime. */
+/* Native RGB565 blit target for the current full-screen rectangle. */
 class COeContainer : public CCoeControl
 {
 public:
 	static COeContainer* NewL(const TRect& aRect);
 	~COeContainer();
 	void Draw(const TRect& aRect) const;
-	TUint16* Pixels();
-	void Lock();
-	void Unlock();
-	TInt PitchPixels() const { return iPitch; }
-	TInt Width() const { return iW; }
-	TInt Height() const { return iH; }
-	void SetEngineSize(TInt aW, TInt aH);
+	void ResizeL(const TRect& aRect);
 private:
 	void ConstructL(const TRect& aRect);
 	CFbsBitmap* iBitmap;
-	CFbsBitmapDevice* iDevice;
-	CFbsBitGc* iGc;
-	TInt iPitch;
-	TInt iW;
-	TInt iH;
-	TInt iEngW;
-	TInt iEngH;
 };
 
 class COeDocument : public CAknDocument
@@ -73,6 +60,7 @@ public:
 	void ConstructL();
 	~COeAppUi();
 	void HandleCommandL(TInt aCommand);
+	void HandleResourceChangeL(TInt aType);
 	void HandleForegroundEventL(TBool aForeground);
 	TKeyResponse HandleKeyEventL(const TKeyEvent& aKeyEvent, TEventCode aType);
 	COeContainer* Container() { return iContainer; }

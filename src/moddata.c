@@ -71,6 +71,11 @@ const char *ModData_str(const ModData *m, uint32_t off)
 	size_t i;
 	if (!in_range(m, off, 1))
 		return "";
+	if (m->translate) {
+		const char *text = m->translate(off);
+		if (text)
+			return text;
+	}
 	for (i = off; i < m->size; i++)
 		if (m->data[i] == 0)
 			return (const char *)m->data + off;

@@ -7,7 +7,7 @@ target_link_libraries(oe2tool PRIVATE oe2core)
 
 # The game: engine sources in game/, the SDL host in main.c + platform_sdl.c.
 file(GLOB OE2_GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/game/*.c)
-add_executable(oe2 main.c platform_sdl.c ${OE2_GAME_SOURCES})
+add_executable(oe2 main.c platform_sdl.c oe_zip.c oe_lang.c ${OE2_GAME_SOURCES})
 target_include_directories(oe2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/game)
 target_link_libraries(oe2 PRIVATE oe2core PkgConfig::SDL2 m)
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")

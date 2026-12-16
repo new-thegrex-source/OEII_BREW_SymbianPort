@@ -19,7 +19,7 @@ static void drawSprite(int sprite, int frame, int x, int y, int mode, int blend,
 }
 
 /* weapon space (x 0..64 around the centre, y up from the bottom) to screen */
-static int screenX(int scale, int wx) { return g_app->canvas->screenCenterX + ((scale * ((wx - 0x20) << 8) + 0xff00) >> 16); }
+static int screenX(int scale, int wx) { return g_app->render->centerX + ((scale * ((wx - 0x20) << 8) + 0xff00) >> 16); }
 static int screenY(int scale, int wy) { return g_app->render->height - ((scale * ((0x40 - wy) << 8) + 0xff00) >> 16); }
 
 /* 0x00012bb4 */

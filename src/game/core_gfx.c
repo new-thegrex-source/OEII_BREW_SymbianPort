@@ -191,8 +191,8 @@ int ParticleSystem_startup(ParticleSystem *ps)
 		ParticleSystem_linkFree(ps, node);
 	}
 	ps->numActive = 0;
-	ps->scale = (app->render->width << 16) / 0x8000;
-	ps->heightFactor = (app->render->height << 16) / 0x9400;
+	ps->scale = (app->canvas->renderRect[2] << 16) / 0x8000;
+	ps->heightFactor = (app->canvas->renderRect[3] << 16) / 0x9400;
 	Image_load(app, app->render->greenBlood == 0 ? 0xd : 0xe, &ps->imgGibs, 1);
 	Image_load(app, 0x32, &ps->imgWoodGibs, 1);
 	Image_load(app, 0x29, &ps->imgStoneGibs, 1);

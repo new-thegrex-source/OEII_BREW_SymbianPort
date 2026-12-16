@@ -8,6 +8,7 @@
  */
 
 #include "render_local.h"
+#include "custom_maps.h"
 
 #define RES_SINTABLE  1001
 #define RES_PALETTES  1003
@@ -450,6 +451,7 @@ int Render_loadBitShapes(Render *r)
 	DataBuffer *buf = app->dataBuffer;
 	InputStream s;
 	int ok;
+	const int capacity = (int)(sizeof(r->shapeSpans) / sizeof(r->shapeSpans[0]));
 
 	setMemStat(r, MEM_BITSHAPES, App_getFreeMemory(app));
 	InputStream_ctor(&s);
@@ -459,6 +461,10 @@ int Render_loadBitShapes(Render *r)
 		ByteBuf_fill(buf, &s, 4);
 		int size = Resource_shiftInt(buf);
 		uint16_t *src = malloc((size_t)(uint32_t)size * 2);
+		if (!src) {
+			InputStream_dtor(&s, 0);
+			return 0;
+		}
 		int k = 0;
 		for (int done = 0; done < size; done += CHUNK) {
 			int n = readChunk(&s, buf, done, size);
@@ -484,6 +490,10 @@ int Render_loadBitShapes(Render *r)
 
 				prevSrc = ofs;
 				prevOut = out;
+				if (out + 4 + cols > capacity) {
+					free(src);
+					return 0;
+				}
 				r->shapeSpans[out] = (uint16_t)((sh[0] & 0xff) | ((sh[1] << 8) & 0xff00));
 				r->shapeSpans[out + 1] = (uint16_t)((sh[2] & 0xff) | ((sh[3] << 8) & 0xff00));
 				r->shapeSpans[out + 2] = sh[8];
@@ -505,9 +515,17 @@ int Render_loadBitShapes(Render *r)
 							texel++;
 							y++;
 						}
+						if (out + 2 > capacity) {
+							free(src);
+							return 0;
+						}
 						r->shapeSpans[out] = (uint16_t)(((sh[10] + start) & 0xff) | ((y - start) << 8));
 						r->shapeSpans[out + 1] = (uint16_t)runTexel;
 						out += 2;
+					}
+					if (out == capacity) {
+						free(src);
+						return 0;
 					}
 					r->shapeSpans[out++] = SHAPE_END;
 				}
@@ -784,7 +802,10 @@ int Render_beginLoadMap(Render *r, int mapIdx)
 		return 0;
 	r->mapIdx = mapIdx;
 	r->f19f6c = 0;
-	if (!Resource_open(&r->mapFile, (int16_t)(mapIdx + RES_MAP_BASE), 1))
+	String_setLength(&r->mapName, 0);
+	if (CustomMaps_override(mapIdx))
+		CustomMaps_open(&r->mapFile, &r->mapName);
+	else if (!Resource_open(&r->mapFile, (int16_t)(mapIdx + RES_MAP_BASE), 1))
 		return 0;
 	Resource_bufferFill(buf, &r->mapFile);
 	Resource_bufferEnsure(buf, &r->mapFile, 0x30);
@@ -793,8 +814,8 @@ int Render_beginLoadMap(Render *r, int mapIdx)
 
 	r->mapHash = Resource_shiftInt(buf);
 	int nameId = Resource_shiftShort(buf);
-	String_setLength(&r->mapName, 0);
-	Text_getString(app->canvas, app->canvas->mapStringGroup, nameId, &r->mapName);
+	if (!CustomMaps_override(mapIdx))
+		Text_getString(app->canvas, app->canvas->mapStringGroup, nameId, &r->mapName);
 
 	/* three RGB triplets: floor, ceiling, and a third colour */
 	int p = buf->pos;
@@ -927,7 +948,7 @@ int Render_beginLoadMapData(Render *r)
 	for (i = 0; i < r->numLines; i++) {
 		Line *ln = &r->lines[i];
 		if ((i & 7) == 0)
-			Resource_bufferEnsure(buf, stream, 0x48);
+			Resource_bufferEnsure(buf, stream, 8 * 10);
 		ln->x1 = Resource_shiftCoord(buf);
 		ln->y1 = Resource_shiftCoord(buf);
 		ln->x2 = Resource_shiftCoord(buf);
@@ -1283,6 +1304,8 @@ void Render_registerTex4(Render *r, int tile)
 int Render_findTileEvent(Render *r, int tileIndex)
 {
 	int lo = 0, hi = r->numTileEvents, mid;
+	if (hi == 0)
+		return -1;
 
 	do {
 		mid = lo + ((hi - lo) >> 1);
@@ -1363,19 +1386,29 @@ void Render_relinkSpriteAt(Render *r, Sprite *sprite, int x, int y)
 /* 0x0003afa0  View rectangle {x, y, w, h}; the height is made even. */
 void Render_setScreenRect(Render *r, short *rect)
 {
-	int w = rect[2];
+	/* Only the viewport edges are in UI units. Project and rasterise the
+	 * world and first-person sprites using the full native pixel grid. */
+	int x = Brew_uiX(rect[0]), y = Brew_uiY(rect[1]);
+	int w = Brew_uiX(rect[0] + rect[2]) - x;
+	int h = Brew_uiY(rect[1] + rect[3]) - y;
 
+	if (w != r->width || !r->columnDepth) {
+		int32_t *depth = realloc(r->columnDepth, (size_t)w * sizeof *depth);
+		if (!depth) {
+			App_fatalError(g_app, "Out of memory allocating depth buffer");
+			return;
+		}
+		r->columnDepth = depth;
+	}
 	r->width = w;
-	r->height = rect[3];
-	r->fbOffsetX = rect[0];
-	r->fbOffsetY = rect[1];
-	if (r->height & 1)
-		r->height = r->height - 1;
+	r->fbOffsetX = x;
+	r->fbOffsetY = y;
+	/* On fractional scales put a spare row behind the bottom ornament. */
+	if ((h & 1) && brewUi.scaled && y + h < Brew_screen()->height) h++;
+	r->height = h & ~1;
 	r->centerY = r->height / 2;
 	r->centerX = w / 2;
 	r->projX = rshl(w / 2, 16) - 0x8000;
 	r->projH = rshl(w, 16);
 	r->projW = rshl(w, 16) - 0x8000;
-	free(r->columnDepth);
-	r->columnDepth = malloc((size_t)r->width * sizeof *r->columnDepth);
 }

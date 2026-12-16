@@ -6,6 +6,8 @@
  */
 
 #include "game.h"
+#include "custom_maps.h"
+#include "settings.h"
 
 #define MOD_STORE_TABLE 0x464a0u /* 37 x {u32 itemType, u32 itemIndex, u32 price, u32 quantity} */
 #define MOD_STR_BAD_INDEX 0x4675cu /* fatal error texts */
@@ -41,6 +43,7 @@ int Menu_startup(Menu *menu)
 /* 0x0003c3a8 */
 void Menus_shutdown(Menu *menus)
 {
+	CustomMaps_clear();
 	String_release(&menus->scratch0);
 	String_release(&menus->scratch1);
 	String_release(&menus->scratch2);
@@ -767,6 +770,7 @@ int Menus_select(Menu *menus, int menuId, int item)
 
 	case 0x11:
 	case 0x66:
+		if (Settings_select(ms, item)) return ms->menu;
 		return selectOptions(menus, item);
 
 	case 0x12:
@@ -924,9 +928,14 @@ int Menus_select(Menu *menus, int menuId, int item)
 	}
 
 	case 0xc9: /* change map */
+		if (action < 0)
+			return CustomMaps_select(ms, action);
 		if ((unsigned)(item - 2) < 14) {
+			/* Never save the loose BSP into a campaign slot on exit. */
+			int leavingCustom = CustomMaps_active();
+			CustomMaps_clear();
 			app->game->automapFlag = 0;
-			Canvas_loadMap(cv, item - 1);
+			Canvas_loadMapEx(cv, item - 1, leavingCustom);
 			return 0;
 		}
 		if (item == 0x10) { /* restart this level */

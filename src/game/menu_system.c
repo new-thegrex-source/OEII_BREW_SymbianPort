@@ -78,16 +78,6 @@ int MenuSystem_startup(MenuSystem *ms)
 	ms->animPeriod = 0x28;
 	ms->digitEntry = 0;
 
-	/* Pan path over the front-end world-map picture: 12 keys {x, y, duration ms}
-	 * (immediates in the original code). */
-	static const int32_t keys[36] = {
-		0xa0, 0x52, 0x1042,   0x90, 0x90, 0xba6,    0xa0, 0xbb, 0xe94,    0xcf, 0xdc, 0xbef,
-		0xec, 0x101, 0x96c,   0xe3, 0x125, 0x133f,  0xa6, 0x152, 0x11a0,  0x78, 0x186, 0xdc5,
-		0x73, 0x1bc, 0x1179,  0x9b, 500, 0xf36,     0xaa, 0x22e, 0x2469,  0xa0, 700, 4000,
-	};
-	for (int i = 0; i < 36; i++)
-		ms->bgKeys[i] = keys[i];
-	ms->numBgKeys = 12;
 	MenuSystem_adjustPoints(ms);
 	ms->bgKeyIdx = 0;
 	ms->bgNextKey = 1;
@@ -100,6 +90,16 @@ void MenuSystem_adjustPoints(MenuSystem *menu)
 {
 	Canvas *cv = g_app->canvas;
 
+	/* Pan path over the front-end world-map picture: 12 keys {x, y, duration ms}
+	 * (immediates in the original code). */
+	static const int32_t keys[36] = {
+		0xa0, 0x52, 0x1042,   0x90, 0x90, 0xba6,    0xa0, 0xbb, 0xe94,    0xcf, 0xdc, 0xbef,
+		0xec, 0x101, 0x96c,   0xe3, 0x125, 0x133f,  0xa6, 0x152, 0x11a0,  0x78, 0x186, 0xdc5,
+		0x73, 0x1bc, 0x1179,  0x9b, 500, 0xf36,     0xaa, 0x22e, 0x2469,  0xa0, 700, 4000,
+	};
+	for (int i = 0; i < 36; i++)
+		menu->bgKeys[i] = keys[i];
+	menu->numBgKeys = 12;
 	for (int i = 0; i < menu->numBgKeys; i++) {
 		int32_t *k = &menu->bgKeys[i * 3];
 		int right = k[0] + cv->screenCenterX;
@@ -758,13 +758,23 @@ void MenuSystem_scrollBackground(MenuSystem *ms)
 	Canvas *cv = app->canvas;
 	int w = cv->viewRect[2];
 	int h = cv->viewRect[3];
-	int below = 600 - y;
-	if (below <= h) {
-		/* the part past the bottom edge comes from the top of the picture */
-		Canvas_drawRegion(cv, &ms->imgMenuMap, x, 0, w, h - below, 0, 0, below, 0, 0, 0);
-		h = below;
+	/* The source map is 300 px wide. S60 landscape and N80 screens
+	 * need the part that wraps past the right edge, as well as the bottom. */
+	Image *bg = &ms->imgMenuMap;
+	if (bg->width <= 0 || bg->height <= 0) return;
+	for (int dy = 0; dy < h; ) {
+		int sy = (y + dy) % bg->height;
+		int rows = bg->height - sy;
+		if (rows > h - dy) rows = h - dy;
+		for (int dx = 0; dx < w; ) {
+			int sx = (x + dx) % bg->width;
+			int cols = bg->width - sx;
+			if (cols > w - dx) cols = w - dx;
+			Canvas_drawRegion(cv, bg, sx, sy, cols, rows, 0, dx, dy, 0, 0, 0);
+			dx += cols;
+		}
+		dy += rows;
 	}
-	Canvas_drawRegion(cv, &ms->imgMenuMap, x, y, w, h, 0, 0, 0, 0, 0, 0);
 }
 
 /* The "More Games" page. */
@@ -942,6 +952,14 @@ void MenuSystem_paint(MenuSystem *menu)
 	int viewH = cv->viewRect[3];
 	int storeFooter = id >= 0x12d && (id < 0x139 || id == 500);
 
+	int allLarge = cv->largeScreen && (id == 3 || id == 0x10 || id == 0x14 || (id > 0xc && id < 0x10));
+	int rowH = allLarge ? 17 : 12;
+	/* On short landscape screens let the list use the space immediately
+	 * below the logo. The sound question and both answers need four rows. */
+	if (brewUi.scaled && menu->type == MENU_TYPE_LOGO && y + menu->numItems * rowH > viewH) {
+		y = viewH - menu->numItems * rowH;
+		if (y < 72) y = 72;
+	}
 	int avail;
 	if (storeFooter)
 		avail = viewH - y - 0x30;
@@ -951,20 +969,29 @@ void MenuSystem_paint(MenuSystem *menu)
 		avail = viewH - y;
 	else
 		avail = viewH - 0x1a;
-	menu->visibleItems = avail / 12;
+	menu->visibleItems = avail / rowH;
+	if (menu->visibleItems < 1) menu->visibleItems = 1;
 	if (id > 4 && id < 0xd)
 		y = (viewH - menu->visibleItems * 12) >> 1;
 
+	/* A scale change or rotation can move the selection off the page even
+	 * when no navigation key was pressed. Skip a blank Continue slot if
+	 * space is tight, but retain the menu's original action indices. */
 	int visible = menu->visibleItems;
-	int hasScrollBar = visible > 0 && menu->numItems > visible;
+	int first = id == 3 && visible < menu->numItems && !String_length(&menu->items[0].text);
+	int lastTop = menu->numItems - visible;
+	if (menu->type != MENU_TYPE_TEXT && menu->type != MENU_TYPE_DETAILS) {
+		if (menu->selectedIndex < menu->scrollIndex)
+			menu->scrollIndex = menu->selectedIndex;
+		if (menu->selectedIndex >= menu->scrollIndex + visible)
+			menu->scrollIndex = menu->selectedIndex - visible + 1;
+	}
+	if (menu->scrollIndex > lastTop) menu->scrollIndex = lastTop;
+	if (menu->scrollIndex < first) menu->scrollIndex = first;
+	int hasScrollBar = menu->numItems - first > visible;
 	if (hasScrollBar)
-		Canvas_drawScrollBar(cv, cv->viewRect[2], y, visible * 12, menu->scrollIndex, menu->scrollIndex + visible,
-				     menu->numItems, visible);
-
-	int allLarge = 0;
-	id = menu->menu;
-	if ((id == 3 || id == 0x10 || id == 0x14 || (id > 0xc && id < 0x10)) && cv->largeScreen != 0)
-		allLarge = 1;
+		Canvas_drawScrollBar(cv, cv->viewRect[2], y, visible * rowH, menu->scrollIndex - first,
+				     menu->scrollIndex - first + visible, menu->numItems - first, visible);
 
 	/* ---- items ---- */
 	for (int i = menu->scrollIndex; i < menu->numItems; i++) {
@@ -1017,7 +1044,7 @@ void MenuSystem_paint(MenuSystem *menu)
 			} else {
 				int len = String_length(text);
 				int cx = cv->screenCenterX;
-				if (menu->visibleItems != 0 && menu->numItems > menu->visibleItems)
+				if (hasScrollBar)
 					cx -= 6;
 				x = cx - ((charW * len) >> 1);
 			}

@@ -1,16 +1,20 @@
 /* S60 3rd Edition (Symbian 9.2 / 9.3) shell for the oe-re / oe2-re engines.
- * Replaces src/main.c. The game loop matches the desktop port: 15 ms ticks,
+ * Replaces src/main.c. The game loop matches the desktop port: 40 ms ticks,
  * key repeat after 1500 ms every 100 ms, suspend on background. */
 
 #include "oe_app.h"
 
 #include <eikstart.h>
+#include <akndef.h>
 #include <aknnotewrappers.h>
 #include <eikspane.h>
 #include <eikbtgpc.h>
 #include <e32std.h>
 #include <stdio.h>
-extern "C" int snprintf(char* s, size_t n, const char* fmt, ...);
+#include <sys/reent.h>
+extern "C" {
+#include "s60_format.h"
+}
 
 /* Same stdint bypass as platform_s60.cpp: Open C's header breaks under C++. */
 #ifndef _STDINT_H_
@@ -30,7 +34,8 @@ typedef int32_t intptr_t;
 
 extern "C" {
 #include "platform.h"
-void OeS60_SetPresentTarget(TUint16* aPixels, int aPitch, int aPhoneW, int aPhoneH);
+void OeS60_SetPresentTarget(CFbsBitmap* bitmap);
+int Brew_quitRequested(void);
 void OeS60_PushKey(int aAvk, int aDown);
 void OeS60_SetMinimized(int aMinimized);
 void OeS60_RequestQuit(void);
@@ -39,14 +44,13 @@ void OeS60_RequestQuit(void);
 int Brew_init(const char* data, int w, int h);
 void Brew_shutdown(void);
 struct Applet;
+int App_resize(struct Applet* app, int w, int h);
 struct Applet* App_create(int w, int h);
 void App_destroy(struct Applet* app);
 int Applet_HandleEvent(struct Applet* app, int evt, int wParam, int dwParam);
 void Applet_Tick(struct Applet* app);
 }
 
-static const int KEngW = 176;
-static const int KEngH = 220;
 static const TUint KRepeatStart = 1500;
 static const TUint KRepeatRate = 100;
 static const int KKbAutorepeat = 0x40;
@@ -63,58 +67,15 @@ COeDocument* COeDocument::NewL(CEikApplication& aApp)
 	return self;
 }
 
-static void BootLog(const char* aMsg);
-
 CEikAppUi* COeDocument::CreateAppUiL()
 {
-	BootLog("b3 CreateAppUiL");
 	return new (ELeave) COeAppUi;
-}
-
-static void BootLogNum(const char* aTag, TInt aNum)
-{
-	char b[64];
-	snprintf(b, sizeof(b), "%s %d", aTag, (int)aNum);
-	BootLog(b);
-}
-
-static void ProbeFile(RFs& aFs, const TDesC& aPath, const char* aTag)
-{
-	TEntry e;
-	TInt err = aFs.Entry(aPath, e);
-	char b[64];
-	if (err == KErrNone)
-		snprintf(b, sizeof(b), "%s: found, %d bytes", aTag, (int)e.iSize);
-	else
-		snprintf(b, sizeof(b), "%s: err %d", aTag, (int)err);
-	BootLog(b);
 }
 
 void COeApplication::PreDocConstructL()
 {
-	BootLog("b5 PreDoc");
-	RFs fs;
-	if (fs.Connect() == KErrNone) {
-		ProbeFile(fs, _L("c:\\resource\\apps\\oe2.rsc"), "c: oe2.rsc");
-		ProbeFile(fs, _L("e:\\resource\\apps\\oe2.rsc"), "e: oe2.rsc");
-		ProbeFile(fs, _L("c:\\private\\10003a3f\\import\\apps\\oe2_reg.rsc"), "c: oe2_reg.rsc");
-		ProbeFile(fs, _L("e:\\private\\10003a3f\\import\\apps\\oe2_reg.rsc"), "e: oe2_reg.rsc");
-		fs.Close();
-	}
-#ifdef OE_NO_APP_RSC
-	/* Isolation / Open C style: do not let the framework load oe2.rsc at all. */
-	BootLog("PreDoc skipped (OE_NO_APP_RSC)");
-	return;
-#else
-	BootLog("before CAknApplication::PreDocConstructL");
-	/* Do NOT skip CAknApplication: it does the Avkon setup. Calling
-	 * CEikApplication::PreDocConstructL() directly bypassed it. If the SDK's
-	 * CAknApplication does not declare its own version, this resolves to the
-	 * inherited CEikApplication one, so it compiles either way. */
-	TRAPD(err, CAknApplication::PreDocConstructL());
-	BootLogNum("PreDocConstructL result", err);
-	User::LeaveIfError(err);
-#endif
+	/* The registration resource describes the icon, the fullscreen control
+	 * has no framework-owned menus or application resource file. */
 }
 
 CApaDocument* COeApplication::CreateDocumentL()
@@ -122,109 +83,34 @@ CApaDocument* COeApplication::CreateDocumentL()
 	return COeDocument::NewL(*this);
 }
 
-static void BootLog(const char* aMsg);
-
 EXPORT_C CApaApplication* NewApplication()
 {
-	BootLog("b3 NewApplication");
 	return new COeApplication;
 }
 
 GLDEF_C TInt E32Main()
 {
-	BootLog("b3 E32Main");
 	return EikStart::RunApplication(NewApplication);
 }
 
-static TBool DataDirUsable(const TDesC& aDir)
+/* Follow the installer drive, including memory cards other than E:. */
+static void DataDirectoryL(char* dir)
 {
+	TFileName exe = RProcess().FileName();
+	TFileName maps(_L("C:\\data\\oe2\\maps\\"));
+	maps[0] = exe[0];
 	RFs fs;
-	if (fs.Connect() != KErrNone)
-		return EFalse;
-	TEntry e;
-	TFileName bar = aDir;
-#if OE_GAME == 2
-	bar.Append(_L("orcsandelves2.bar"));
-#else
-	bar.Append(_L("orcsandelves.bar"));
-#endif
-	TInt err = fs.Entry(bar, e);
+	User::LeaveIfError(fs.Connect());
+	TInt err = fs.MkDirAll(maps);
 	fs.Close();
-	return err == KErrNone && e.iSize > 0;
-}
-
-/* Open C fopen() on S60 wants one kind of slash. Brew_init appends
- * "/orcsandelves2.bar", so the directory must use forward slashes too,
- * otherwise the path becomes e:\data\oe2\/orcsandelves2.bar and fopen fails
- * even though RFs::Entry found the file. */
-static void PickDataDir(char* aOut, int aCap)
-{
-	const TPtrC dirs[] = {
-		_L("e:\\data\\oe\\"),
-		_L("c:\\data\\oe\\"),
-		_L("e:\\data\\oe2\\"),
-		_L("c:\\data\\oe2\\")
-	};
-	for (TUint i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
-		if (!DataDirUsable(dirs[i]))
-			continue;
-		TBuf8<256> u;
-		u.Copy(dirs[i]);
-		int n = u.Length();
-		if (n >= aCap)
-			n = aCap - 1;
-		for (int k = 0; k < n; ++k)
-			aOut[k] = (u[k] == '\\') ? '/' : (char)u[k];
-		aOut[n] = 0;
-		return;
-	}
-#if OE_GAME == 2
-	const char* fb = "e:/data/oe2/";
-#else
-	const char* fb = "e:/data/oe/";
-#endif
-	int i = 0;
-	for (; fb[i] && i + 1 < aCap; ++i)
-		aOut[i] = fb[i];
-	aOut[i] = 0;
+	if (err != KErrAlreadyExists) User::LeaveIfError(err);
+	snprintf(dir, 32, "%c:/data/oe2", (int)exe[0]);
 }
 
 static void ShowFailL(const TDesC& aMsg)
 {
 	CAknInformationNote* note = new (ELeave) CAknInformationNote;
 	note->ExecuteLD(aMsg);
-}
-
-/* Survives a panic: written with RFs, not Open C, so a crash still leaves a trail. */
-static void BootLog(const char* aMsg)
-{
-	const TPtrC dirs[] = { _L("e:\\data\\oe2\\"), _L("c:\\data\\oe2\\"), _L("e:\\data\\oe\\"), _L("c:\\data\\oe\\") };
-	RFs fs;
-	if (fs.Connect() != KErrNone)
-		return;
-	for (TUint i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i) {
-		TFileName path = dirs[i];
-		path.Append(_L("oe2boot.txt"));
-		RFile f;
-		TInt err = f.Open(fs, path, EFileWrite);
-		if (err == KErrNotFound)
-			err = f.Create(fs, path, EFileWrite);
-		if (err != KErrNone)
-			continue;
-		TInt size = 0;
-		f.Size(size);
-		f.Seek(ESeekStart, size);
-		TBuf8<160> line;
-		TInt ml = User::StringLength((const TUint8*)aMsg);
-		if (ml > 150)
-			ml = 150;
-		line.Copy(TPtrC8((const TUint8*)aMsg, ml));
-		line.Append(_L8("\r\n"));
-		f.Write(line);
-		f.Close();
-		break;
-	}
-	fs.Close();
 }
 
 void COeAppUi::HideFurniture()
@@ -239,75 +125,43 @@ void COeAppUi::HideFurniture()
 
 void COeAppUi::ConstructL()
 {
-	BootLog("b2 start");
-#ifdef OE_NO_APP_RSC
-	BaseConstructL(CAknAppUi::EAknEnableSkin | ENoAppResourceFile);
-#else
-	BaseConstructL(CAknAppUi::EAknEnableSkin);
-#endif
-	BootLog("b2 BaseConstructL ok");
+	BaseConstructL(CAknAppUi::EAknEnableSkin | CAknAppUi::EAppOrientationAutomatic | ENoAppResourceFile);
 	HideFurniture();
-	/* Full screen: ApplicationRect() includes the area the status pane and
-	 * softkeys would otherwise take. ClientRect() left a bar at the top. */
 	iContainer = COeContainer::NewL(ApplicationRect());
 	AddToStackL(iContainer);
-	BootLog("container ok");
-
-	char dir[256];
-	PickDataDir(dir, (int)sizeof(dir));
+	const TSize screen = iContainer->Size();
+	char dir[32];
+	DataDirectoryL(dir);
 	Plat_setDataDir(dir);
-	BootLog(dir);
-	{
-		char ep[300];
-		snprintf(ep, sizeof(ep), "%soe2err.txt", dir);
-		freopen(ep, "a", stderr);
+	if (freopen(Plat_dataPath("oe2err.txt"), "a", stderr))
 		setvbuf(stderr, NULL, _IONBF, 0);
-	}
 
-	if (Brew_init(dir, KEngW, KEngH) != 0) {
-		BootLog("brew_init failed");
-		TBuf<160> msg;
-		msg.Copy(TPtrC8((const TUint8*)dir));
-		msg.Append(_L(" open failed"));
-		ShowFailL(msg);
+	if (Brew_init(dir, screen.iWidth, screen.iHeight) != 0) {
+		ShowFailL(_L("Cannot read Orcs & Elves II game data."));
 		Exit();
 		return;
 	}
-	BootLog("brew_init ok");
-	if (Plat_init(KEngW, KEngH, "Orcs & Elves") != 0) {
-		BootLog("plat_init failed");
-		ShowFailL(_L("Plat_init failed"));
-		Brew_shutdown();
-		Exit();
-		return;
-	}
+	Plat_init(screen.iWidth, screen.iHeight, "Orcs & Elves II");
 	Audio_init();
-	iContainer->SetEngineSize(KEngW, KEngH);
-	/* The FBS heap is locked only while the engine writes into it (see Tick). */
-	iContainer->Lock();
-	OeS60_SetPresentTarget(iContainer->Pixels(), iContainer->PitchPixels(), iContainer->Width(), iContainer->Height());
-
-	gApp = App_create(KEngW, KEngH);
-	iContainer->Unlock();
+	gApp = App_create(screen.iWidth, screen.iHeight);
 	if (!gApp) {
-		BootLog("app_create failed");
-		ShowFailL(_L("App_create failed"));
-		Plat_shutdown();
-		Brew_shutdown();
+		ShowFailL(_L("Orcs & Elves II startup failed."));
 		Exit();
 		return;
 	}
-	BootLog("before app_start");
-	iContainer->Lock();
-	OeS60_SetPresentTarget(iContainer->Pixels(), iContainer->PitchPixels(), iContainer->Width(), iContainer->Height());
 	Applet_HandleEvent(gApp, EVT_APP_START, 0, 0);
-	iContainer->Unlock();
-	BootLog("app_start ok");
-
 	iTicker = CPeriodic::NewL(CActive::EPriorityStandard);
-	/* 40 ms, the phone's original ISHELL timer (Applet_Tick rearms it). */
-	iTicker->Start(40 * 1000, 40 * 1000, TCallBack(&COeAppUi::TickCb, this));
-	BootLog("ticker ok");
+	iTicker->Start(40000, 40000, TCallBack(&COeAppUi::TickCb, this));
+}
+
+void COeAppUi::HandleResourceChangeL(TInt aType)
+{
+	CAknAppUi::HandleResourceChangeL(aType);
+	if (aType == KEikDynamicLayoutVariantSwitch && iContainer) {
+		HideFurniture();
+		iContainer->ResizeL(ApplicationRect());
+		gHeldKey = 0;
+	}
 }
 
 COeAppUi::~COeAppUi()
@@ -323,6 +177,7 @@ COeAppUi::~COeAppUi()
 	}
 	Plat_shutdown();
 	Brew_shutdown();
+	CloseSTDLIB();
 	if (iContainer) {
 		RemoveFromStack(iContainer);
 		delete iContainer;
@@ -338,8 +193,10 @@ void COeAppUi::HandleCommandL(TInt aCommand)
 void COeAppUi::HandleForegroundEventL(TBool aForeground)
 {
 	CAknAppUi::HandleForegroundEventL(aForeground);
-	if (aForeground)
+	if (aForeground) {
 		HideFurniture();
+		if (iContainer) iContainer->ResizeL(ApplicationRect());
+	}
 	int suspended = aForeground ? 0 : 1;
 	OeS60_SetMinimized(suspended);
 	if (gApp) {
@@ -357,13 +214,12 @@ TInt COeAppUi::TickCb(TAny* aSelf)
 
 void COeAppUi::Tick()
 {
-	static int once = 0;
-	if (!once) {
-		once = 1;
-		BootLog("first tick");
+	if (!gApp || Plat_isMinimized()) return;
+	/* Some sliders update ApplicationRect after the Avkon notification. */
+	const TRect rect = ApplicationRect();
+	if (rect.Size() != iContainer->Size()) {
+		TRAP_IGNORE(iContainer->ResizeL(rect));
 	}
-	if (!gApp)
-		return;
 	PlatKeyEvent ev[16];
 	int n = 0;
 	if (!Plat_pollEvents(ev, 16, &n)) {
@@ -385,17 +241,12 @@ void COeAppUi::Tick()
 		Applet_HandleEvent(gApp, EVT_KEY, gHeldKey, KKbAutorepeat);
 		gNextRepeat += KRepeatRate;
 	}
-	if (iContainer) {
-		/* lock only for the engine tick; refresh the pointer after every lock */
-		iContainer->Lock();
-		OeS60_SetPresentTarget(iContainer->Pixels(), iContainer->PitchPixels(), iContainer->Width(), iContainer->Height());
-	}
 	Applet_Tick(gApp);
-	if (iContainer) {
-		OeS60_SetPresentTarget(0, 0, iContainer->Width(), iContainer->Height()); /* nothing may touch it unlocked */
-		iContainer->Unlock();
-		iContainer->DrawNow();
+	if (Brew_quitRequested()) {
+		Exit();
+		return;
 	}
+	iContainer->DrawNow();
 }
 
 /* Joystick, softkeys and keypad of an S60 3rd phone (N80), translated to the
@@ -457,50 +308,34 @@ COeContainer* COeContainer::NewL(const TRect& aRect)
 void COeContainer::ConstructL(const TRect& aRect)
 {
 	CreateWindowL();
-	iBitmap = new (ELeave) CFbsBitmap;
-	/* Back buffer = the real screen size, so the same build runs on 352x416 (N80),
-	 * 240x320 (N95, E65...) and others. The engine output is scaled into it. */
-	iW = aRect.Width();
-	iH = aRect.Height();
-	if (iW < 64 || iH < 64) { iW = 240; iH = 320; }
-	User::LeaveIfError(iBitmap->Create(TSize(iW, iH), EColor64K));
-	iPitch = iBitmap->ScanLineLength(iW, EColor64K) / 2;
-	iDevice = CFbsBitmapDevice::NewL(iBitmap);
-	User::LeaveIfError(iDevice->CreateContext(iGc));
-	SetRect(aRect);
+	ResizeL(aRect);
 	ActivateL();
+}
+
+void COeContainer::ResizeL(const TRect& aRect)
+{
+	TSize size = aRect.Size();
+	if (iBitmap && iBitmap->SizeInPixels() == size) {
+		SetRect(aRect);
+		return;
+	}
+	if (size.iWidth < 128 || size.iHeight < 128) User::Leave(KErrArgument);
+	CFbsBitmap* next = new (ELeave) CFbsBitmap;
+	CleanupStack::PushL(next);
+	User::LeaveIfError(next->Create(size, EColor64K));
+	if (gApp && !App_resize(gApp, size.iWidth, size.iHeight))
+		User::Leave(KErrNoMemory);
+	CleanupStack::Pop(next);
+	OeS60_SetPresentTarget(next);
+	delete iBitmap;
+	iBitmap = next;
+	SetRect(aRect);
 }
 
 COeContainer::~COeContainer()
 {
-	delete iGc;
-	delete iDevice;
+	OeS60_SetPresentTarget(0);
 	delete iBitmap;
-}
-
-void COeContainer::SetEngineSize(TInt aW, TInt aH)
-{
-	iEngW = aW;
-	iEngH = aH;
-}
-
-TUint16* COeContainer::Pixels()
-{
-	if (!iBitmap)
-		return 0;
-	return (TUint16*)iBitmap->DataAddress();
-}
-
-void COeContainer::Lock()
-{
-	if (iBitmap)
-		iBitmap->LockHeap();
-}
-
-void COeContainer::Unlock()
-{
-	if (iBitmap)
-		iBitmap->UnlockHeap();
 }
 
 void COeContainer::Draw(const TRect& /*aRect*/) const

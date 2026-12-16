@@ -1,11 +1,7 @@
-/* platform.h for Symbian 9.1 / 9.2 (S60 3rd and 3rd FP1).
- * Framebuffer present is a nearest-neighbour scale of the engine's 176x220
- * RGB565 into the phone panel, letterboxed to keep the aspect. Default panel
- * is the Nokia N80, 352x416. Files go through the Open C libc so malloc/free
- * match the engine. Ten PCM channels are mixed in software; if the audio
- * stream cannot be opened the channels still report a simulated end time, so
- * scripts that wait on Audio_isPlaying do not hang. */
+/* S60 host. The engine already renders in native RGB565 screen pixels.
+ * See audio_s60.cpp for the MMF output stream. */
 
+#include <fbs.h>
 #include <e32std.h>
 #include <f32file.h>
 #include <hal.h>
@@ -32,18 +28,19 @@ typedef int32_t intptr_t;
 #include <stdlib.h>
 #include <stdio.h>
 
-/* S60 3rd Open C stdio does not always declare these in C++ mode. */
-extern "C" int snprintf(char* s, size_t n, const char* fmt, ...);
-extern "C" int remove(const char* path);
+/* STDLIB has no C99 snprintf. */
+extern "C" {
+#include "s60_format.h"
+}
+#include <unistd.h>
 
 extern "C" {
 #include "platform.h"
 }
 
-static int gW, gH;
-static int gPhoneW = 352, gPhoneH = 416, gPhonePitch;
-static TUint16* gPhone = 0;
-static char gDataDir[256] = "c:\\data\\oe\\";
+static CFbsBitmap* gPhone;
+static int gPhonePitch, gPhoneWidth, gPhoneHeight;
+static char gDataDir[256] = "c:/data/oe2/";
 static int gVirtClock;
 static unsigned gVirtNow;
 static int gMinimized;
@@ -53,27 +50,15 @@ enum { KQ = 64 };
 static PlatKeyEvent gQ[KQ];
 static int gQh, gQt;
 
-struct Chan {
-	const short* pcm;
-	int samples;
-	int rate;
-	int pos;       /* 16.16 into samples */
-	int step;      /* 16.16 per output sample at gMixRate */
-	int loops;
-	int volume;    /* 0..100 */
-	int playing;
-	unsigned endMs;
-};
-static Chan gCh[AUDIO_CHANNELS];
-static int gMixRate = 16000;
-static int gAudioOpen;
-
-extern "C" void OeS60_SetPresentTarget(TUint16* aPixels, int aPitch, int aPhoneW, int aPhoneH)
+extern "C" void OeS60_SetPresentTarget(CFbsBitmap* bitmap)
 {
-	gPhone = aPixels;
-	gPhonePitch = aPitch;
-	gPhoneW = aPhoneW;
-	gPhoneH = aPhoneH;
+	gPhone = bitmap;
+	if (bitmap) {
+		TSize size = bitmap->SizeInPixels();
+		gPhoneWidth = size.iWidth;
+		gPhoneHeight = size.iHeight;
+		gPhonePitch = bitmap->ScanLineLength(gPhoneWidth, EColor64K) / 2;
+	}
 }
 
 extern "C" void OeS60_PushKey(int aAvk, int aDown)
@@ -90,10 +75,8 @@ extern "C" void OeS60_PushKey(int aAvk, int aDown)
 extern "C" void OeS60_SetMinimized(int aMinimized) { gMinimized = aMinimized; }
 extern "C" void OeS60_RequestQuit(void) { gQuit = 1; }
 
-extern "C" int Plat_init(int screenW, int screenH, const char* /*title*/)
+extern "C" int Plat_init(int, int, const char*)
 {
-	gW = screenW;
-	gH = screenH;
 	gQuit = 0;
 	return 0;
 }
@@ -140,55 +123,19 @@ extern "C" void Plat_vibrate(int ms)
 	(void)ms;
 }
 
-/* Fit 176x220 into the panel, keeping the aspect. N80 (352x416): 332x416 with
- * black bars at the sides. 240x320: 240x300 with 10px bars top and bottom. */
+/* Keep the FBS heap locked only for the copy, never across file I/O,
+ * audio callbacks or a layout switch. Scanlines are word aligned. */
 extern "C" void Plat_present(const uint16_t* fb, int pitchPixels)
 {
-	static short xmap[1024];
-	static int mapDstW = 0, mapSrcW = 0;
-	if (!gPhone || !fb || gW <= 0 || gH <= 0 || gPhoneW > 1024)
-		return;
-	int dstW = gPhoneW;
-	int dstH = gH * gPhoneW / gW;
-	if (dstH > gPhoneH) {
-		dstH = gPhoneH;
-		dstW = gW * gPhoneH / gH;
-	}
-	int ox = (gPhoneW - dstW) / 2;
-	int oy = (gPhoneH - dstH) / 2;
-	if (mapDstW != dstW || mapSrcW != gW) {
-		for (int x = 0; x < dstW; ++x) {
-			int sx = x * gW / dstW;
-			xmap[x] = (short)(sx >= gW ? gW - 1 : sx);
-		}
-		mapDstW = dstW;
-		mapSrcW = gW;
-	}
-	/* black bars only (letterbox), not the whole panel every frame */
-	for (int y = 0; y < gPhoneH; ++y) {
-		TUint16* row = gPhone + y * gPhonePitch;
-		if (y < oy || y >= oy + dstH) {
-			for (int x = 0; x < gPhoneW; ++x) row[x] = 0;
-		} else {
-			for (int x = 0; x < ox; ++x) row[x] = 0;
-			for (int x = ox + dstW; x < gPhoneW; ++x) row[x] = 0;
-		}
-	}
-	int prevSy = -1;
-	for (int y = 0; y < dstH; ++y) {
-		int sy = y * gH / dstH;
-		if (sy >= gH)
-			sy = gH - 1;
-		TUint16* dst = gPhone + (oy + y) * gPhonePitch + ox;
-		if (sy == prevSy) { /* 2x upscale: repeat the previous row */
-			memcpy(dst, dst - gPhonePitch, (size_t)dstW * 2);
-			continue;
-		}
-		prevSy = sy;
-		const uint16_t* src = fb + sy * pitchPixels;
-		for (int x = 0; x < dstW; ++x)
-			dst[x] = src[xmap[x]];
-	}
+	if (!gPhone || !fb || pitchPixels != gPhoneWidth) return;
+	gPhone->LockHeap();
+	TUint16* dst = (TUint16*)gPhone->DataAddress();
+	if (pitchPixels == gPhonePitch)
+		memcpy(dst, fb, gPhoneHeight * gPhonePitch * 2);
+	else
+		for (int y = 0; y < gPhoneHeight; y++)
+			memcpy(dst + y * gPhonePitch, fb + y * pitchPixels, gPhoneWidth * 2);
+	gPhone->UnlockHeap();
 }
 
 extern "C" int Plat_pollEvents(PlatKeyEvent* ev, int max, int* count)
@@ -226,6 +173,8 @@ extern "C" const char* Plat_dataPath(const char* name)
 {
 	static char buf[512];
 	snprintf(buf, sizeof(buf), "%s%s", gDataDir, name ? name : "");
+	for (char *p = buf; *p; ++p)
+		if (*p == '/') *p = '\\';
 	return buf;
 }
 
@@ -252,6 +201,7 @@ extern "C" int Plat_fileRead(const char* name, uint8_t** data, size_t* len)
 	}
 	size_t got = fread(p, 1, (size_t)n, f);
 	fclose(f);
+	if (got != (size_t)n) { free(p); return -1; }
 	p[got] = 0;
 	*data = p;
 	*len = got;
@@ -264,13 +214,12 @@ extern "C" int Plat_fileWrite(const char* name, const void* data, size_t len)
 	if (!f)
 		return -1;
 	size_t n = fwrite(data, 1, len, f);
-	fclose(f);
-	return n == len ? 0 : -1;
+	return fclose(f) == 0 && n == len ? 0 : -1;
 }
 
 extern "C" int Plat_fileRemove(const char* name)
 {
-	return remove(Plat_dataPath(name)) == 0 ? 0 : -1;
+	return unlink(Plat_dataPath(name)) == 0 ? 0 : -1;
 }
 
 extern "C" int Plat_fileExists(const char* name)
@@ -280,78 +229,4 @@ extern "C" int Plat_fileExists(const char* name)
 		return 0;
 	fclose(f);
 	return 1;
-}
-
-extern "C" int Audio_init(void)
-{
-	memset(gCh, 0, sizeof(gCh));
-	gAudioOpen = 0;
-	/* A real CMdaAudioOutputStream can be attached here. The mix buffer is
-	 * ready either way; without a stream the game stays silent but timed. */
-	return 0;
-}
-
-extern "C" void Audio_shutdown(void)
-{
-	gAudioOpen = 0;
-	memset(gCh, 0, sizeof(gCh));
-}
-
-extern "C" void Audio_play(int channel, const int16_t* pcm, int samples, int rate, int loops)
-{
-	if (channel < 0 || channel >= AUDIO_CHANNELS || !pcm || samples <= 0 || rate <= 0)
-		return;
-	Chan* c = &gCh[channel];
-	c->pcm = pcm;
-	c->samples = samples;
-	c->rate = rate;
-	c->pos = 0;
-	c->step = (int)(((int64_t)rate << 16) / gMixRate);
-	if (c->step < 1)
-		c->step = 1;
-	c->loops = loops;
-	c->volume = 100;
-	c->playing = 1;
-	unsigned dur = (unsigned)((int64_t)samples * 1000 / rate);
-	if (loops)
-		dur = 0x7fffffff;
-	c->endMs = Plat_uptimeMs() + (dur ? dur : 1);
-}
-
-extern "C" void Audio_stop(int channel)
-{
-	if (channel < 0 || channel >= AUDIO_CHANNELS)
-		return;
-	gCh[channel].playing = 0;
-	gCh[channel].endMs = 0;
-}
-
-extern "C" int Audio_isPlaying(int channel)
-{
-	if (channel < 0 || channel >= AUDIO_CHANNELS)
-		return 0;
-	Chan* c = &gCh[channel];
-	if (!c->playing)
-		return 0;
-	if (!c->loops && (int32_t)(Plat_uptimeMs() - c->endMs) >= 0) {
-		c->playing = 0;
-		return 0;
-	}
-	return 1;
-}
-
-extern "C" void Audio_setVolume(int channel, int volume0to100)
-{
-	if (channel < 0 || channel >= AUDIO_CHANNELS)
-		return;
-	if (volume0to100 < 0)
-		volume0to100 = 0;
-	if (volume0to100 > 100)
-		volume0to100 = 100;
-	gCh[channel].volume = volume0to100;
-}
-
-extern "C" void Audio_pauseAll(int pause)
-{
-	(void)pause;
 }
